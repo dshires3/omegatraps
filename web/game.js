@@ -1,0 +1,863 @@
+// OmegaTraps (working name) - Phase 0 preview. Original game, art drawn in code.
+// Keep in the middle, monsters from every side. Walls make them walk the long way;
+// if every way is closed they bash through walls. Saves only in this browser.
+(() => {
+'use strict';
+const CFG = window.TD_CONFIG || { name: 'OmegaTraps', build: '0.1' };
+const COLS = 23, ROWS = 15, BX = 11, BY = 7;      // Keep is the 3x3 around (BX,BY)
+const SAVE_KEY = 'omegatraps-save-v1', SET_KEY = 'omegatraps-settings-v1';
+const WALL_HP = 60, BASH_PATH_COST = 1000, KEEP_HP = 20, START_MATS = 100, FINAL_WAVE = 10;
+const GATES = [
+  { x: 0, y: 7, name: 'West', dx: -1, dy: 0 },
+  { x: 22, y: 7, name: 'East', dx: 1, dy: 0 },
+  { x: 11, y: 0, name: 'North', dx: 0, dy: -1 },
+  { x: 11, y: 14, name: 'South', dx: 0, dy: 1 },
+];
+const TOOLS = {
+  wall:   { name: 'Wall',       icon: '🧱', cost: 4,  unlock: 1, tip: 'Blocks the way. Monsters walk around walls if they can. Drag to build a line.' },
+  spikes: { name: 'Spikes',     icon: '🔺', cost: 15, unlock: 1, tip: 'Floor trap. Stabs every monster standing on it.' },
+  tar:    { name: 'Tar',        icon: '⚫', cost: 10, unlock: 1, tip: 'Floor trap. Slows monsters down, so they stay in your traps longer.' },
+  fire:   { name: 'Fire',       icon: '🔥', cost: 25, unlock: 2, tip: 'Floor trap. Sets monsters on fire. Burns double on tar-soaked monsters!' },
+  arrow:  { name: 'Arrow Wall', icon: '🏹', cost: 30, unlock: 3, tip: 'Build it ON a wall. Shoots monsters that walk by.' },
+  sell:   { name: 'Remove',     icon: '↩️', cost: 0,  unlock: 1, tip: 'Take back a wall or trap. Full refund between waves, half during a wave.' },
+};
+const TOOL_ORDER = ['wall', 'spikes', 'tar', 'fire', 'arrow', 'sell'];
+const KINDS = {
+  mud:     { name: 'Mudling',     hp: 20,  spd: 1.5, bash: 10, hurt: 1,  drop: 4,  r: 0.27, col: '#7fa03c', dark: '#4b6a1d' },
+  scut:    { name: 'Scuttler',    hp: 12,  spd: 2.5, bash: 5,  hurt: 1,  drop: 3,  r: 0.21, col: '#a65ad3', dark: '#682c92' },
+  boulder: { name: 'Boulderback', hp: 80,  spd: 0.9, bash: 30, hurt: 3,  drop: 12, r: 0.37, col: '#8f929c', dark: '#565962' },
+  boss:    { name: 'Rockjaw',     hp: 520, spd: 0.65, bash: 60, hurt: 10, drop: 60, r: 0.47, col: '#b8663b', dark: '#6e3518' },
+};
+const SPIKE = { dmg: 8, cd: 0.7 }, FIRE = { tick: 0.5, dmg: 2, time: 3 }, ARROW = { dmg: 7, cd: 0.8, range: 2.7 }, BONK = { dmg: 4, cd: 0.22 };
+const N = COLS * ROWS;
+const idx = (x, y) => y * COLS + x;
+const inB = (x, y) => x >= 0 && y >= 0 && x < COLS && y < ROWS;
+const isKeep = (x, y) => Math.abs(x - BX) <= 1 && Math.abs(y - BY) <= 1;
+const gateAt = (x, y) => GATES.findIndex(g => g.x === x && g.y === y);
+const $ = id => document.getElementById(id);
+const rnd = (a, b) => a + Math.random() * (b - a);
+
+// ---------- state ----------
+let S, settings;
+function freshState() {
+  return {
+    wave: 0, hp: KEEP_HP, mats: START_MATS, phase: 'build',
+    wall: new Float32Array(N), floor: new Array(N).fill(''), arrow: new Uint8Array(N),
+    cd: new Float32Array(N), anim: new Float32Array(N),
+    flow: new Float32Array(N), enemies: [], shots: [], texts: [], drops: [], queue: [], spawnT: 0,
+    waveGates: [], kills: 0, endless: false, bonkCd: 0, shake: 0, t: 0, spent: {},
+  };
+}
+function loadSettings() {
+  try { settings = JSON.parse(localStorage.getItem(SET_KEY)) || {}; } catch (e) { settings = {}; }
+  if (settings.guide === undefined) settings.guide = true;
+  settings.tips = settings.tips || {};
+  settings.speed = settings.speed || 1;
+}
+function saveSettings() { try { localStorage.setItem(SET_KEY, JSON.stringify(settings)); } catch (e) {} }
+function saveGame() {
+  if (!S || S.phase !== 'build') return;
+  const o = { v: 1, wave: S.wave, hp: S.hp, mats: S.mats, endless: S.endless,
+    wall: Array.from(S.wall, v => v > 0 ? 1 : 0), floor: S.floor, arrow: Array.from(S.arrow), best: settings.best || 0 };
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(o)); } catch (e) {}
+}
+function loadGame() {
+  let o; try { o = JSON.parse(localStorage.getItem(SAVE_KEY)); } catch (e) { o = null; }
+  if (!o || o.v !== 1) return false;
+  S = freshState();
+  S.wave = o.wave; S.hp = o.hp; S.mats = o.mats; S.endless = !!o.endless;
+  for (let i = 0; i < N; i++) { S.wall[i] = o.wall[i] ? WALL_HP : 0; S.floor[i] = o.floor[i] || ''; S.arrow[i] = o.arrow[i] ? 1 : 0; }
+  return true;
+}
+function hasSave() { try { const o = JSON.parse(localStorage.getItem(SAVE_KEY)); return o && o.v === 1 && (o.wave > 0 || o.wall.some(Boolean)); } catch (e) { return false; } }
+
+// ---------- pathing ----------
+// Every cell gets "cost to reach the Keep". Walls cost a huge amount, so monsters only
+// walk through (bash) a wall when there is no open way at all.
+let flowDirty = true;
+function enterCost(i) { return S.wall[i] > 0 ? 1 + BASH_PATH_COST : 1; }
+function computeFlow() {
+  const d = S.flow; d.fill(Infinity);
+  const done = new Uint8Array(N);
+  for (let y = BY - 1; y <= BY + 1; y++) for (let x = BX - 1; x <= BX + 1; x++) d[idx(x, y)] = 0;
+  for (;;) {
+    let best = -1, bv = Infinity;
+    for (let i = 0; i < N; i++) if (!done[i] && d[i] < bv) { bv = d[i]; best = i; }
+    if (best < 0) break;
+    done[best] = 1;
+    const x = best % COLS, y = (best / COLS) | 0, c = bv + (isKeep(x, y) ? 1 : enterCost(best));
+    for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) {
+      if (!inB(nx, ny)) continue;
+      const n = idx(nx, ny);
+      if (!done[n] && c < d[n]) d[n] = c;
+    }
+  }
+  flowDirty = false;
+  pathCache = null;
+}
+function nextStep(x, y, prev) {
+  let best = null, bv = Infinity;
+  for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) {
+    if (!inB(nx, ny)) continue;
+    const ni = idx(nx, ny);
+    let v = S.flow[ni] + (isKeep(nx, ny) ? 0 : enterCost(ni));
+    if (prev && nx - x === prev[0] && ny - y === prev[1]) v -= 0.01; // keep going straight on ties
+    if (v < bv) { bv = v; best = [nx, ny]; }
+  }
+  return best;
+}
+let pathCache = null;
+function tracePath(g) {
+  const cells = []; let x = g.x, y = g.y, prev = [-g.dx, -g.dy], walls = 0;
+  for (let s = 0; s < 500 && !isKeep(x, y); s++) {
+    cells.push([x, y]);
+    const n = nextStep(x, y, prev); if (!n) break;
+    prev = [n[0] - x, n[1] - y]; x = n[0]; y = n[1];
+    if (S.wall[idx(x, y)] > 0) walls++;
+  }
+  cells.push([x, y]);
+  return { cells, walls, steps: cells.length - 1 };
+}
+function paths() {
+  if (flowDirty) computeFlow();
+  if (!pathCache) pathCache = GATES.map(tracePath);
+  return pathCache;
+}
+
+// ---------- waves ----------
+function gatesFor(n) { return n <= 2 ? [0] : n <= 4 ? [0, 1] : n <= 6 ? [0, 1, 2] : [0, 1, 2, 3]; }
+function makeWave(n) {
+  const gates = gatesFor(n), hpMul = 1 + 0.15 * (n - 1);
+  const kinds = [];
+  const mud = 3 + 2 * n, scut = n >= 3 ? n - 1 : 0, boul = n >= 5 ? Math.floor((n - 3) / 2) : 0;
+  for (let i = 0; i < mud; i++) kinds.push('mud');
+  for (let i = 0; i < scut; i++) kinds.splice(Math.floor(rnd(1, kinds.length)), 0, 'scut');
+  for (let i = 0; i < boul; i++) kinds.splice(Math.floor(kinds.length * (0.5 + 0.5 * (i + 1) / (boul + 1))), 0, 'boulder');
+  const gap = Math.max(0.55, 1.25 - 0.06 * n);
+  const q = kinds.map((k, i) => ({ k, gate: gates[i % gates.length], t: Math.floor(i / gates.length) * gap, hpMul }));
+  if (n % FINAL_WAVE === 0) q.push({ k: 'boss', gate: gates[0], t: q[q.length - 1].t + 2.5, hpMul: hpMul * 0.8 });
+  return { q, gates };
+}
+function startWave() {
+  if (S.phase !== 'build') return;
+  saveGame();
+  const n = S.wave + 1, w = makeWave(n);
+  S.queue = w.q; S.waveGates = w.gates; S.spawnT = 0; S.phase = 'wave'; S.waveKills = 0;
+  banner(n % FINAL_WAVE === 0 ? `Wave ${n}: BOSS!` : `Wave ${n}`, '#ffd25a');
+  coachEvent('waveStart');
+  refreshUI();
+}
+function spawn(s) {
+  const g = GATES[s.gate], k = KINDS[s.k], hp = Math.round(k.hp * s.hpMul);
+  S.enemies.push({ k: s.k, hp, max: hp, x: g.x + 0.5 + g.dx * 0.7, y: g.y + 0.5 + g.dy * 0.7, tx: g.x, ty: g.y, prev: [-g.dx, -g.dy],
+    slow: 0, burn: 0, burnT: 0, flash: 0, ox: rnd(-0.12, 0.12), oy: rnd(-0.12, 0.12), bash: 0, face: [-g.dx, -g.dy], wob: rnd(0, 6) });
+  if (!settings.tips['meet_' + s.k] && s.k !== 'mud') {
+    settings.tips['meet_' + s.k] = 1; saveSettings();
+    const msg = { scut: '💨 <b>Scuttlers</b> are fast but weak. Tar slows them down!',
+      boulder: '🪨 <b>Boulderbacks</b> are tough and smash walls fast. Stack up traps!',
+      boss: '👹 <b>Rockjaw</b>, the boss! Lots of health. Bonk him and hold on!' }[s.k];
+    if (msg) toast(msg, 4);
+  }
+}
+function waveDone() {
+  S.phase = 'build'; S.wave++;
+  const bonus = 20 + 5 * S.wave;
+  S.mats += bonus; bump('matsPill');
+  settings.best = Math.max(settings.best || 0, S.wave); saveSettings();
+  S.shots = [];
+  if (S.wave === FINAL_WAVE && !S.endless) { saveGame(); showWin(); refreshUI(); return; }
+  banner(`Wave ${S.wave} cleared!  +${bonus} 🪨`, '#9dff7a');
+  const next = S.wave + 1;
+  const unlocked = TOOL_ORDER.filter(t => TOOLS[t].unlock === next);
+  coachEvent('waveDone', { next, unlocked });
+  saveGame(); refreshUI();
+}
+
+// ---------- damage + text ----------
+function hurt(e, amt, opt = {}) {
+  if (e.dead) return;
+  let crit = false;
+  if (Math.random() < (opt.critChance ?? 0.15)) { crit = true; amt *= 2; }
+  amt = Math.max(1, Math.round(amt));
+  e.hp -= amt; e.flash = 0.1;
+  addText(e.x + e.ox, e.y + e.oy - KINDS[e.k].r - 0.1, String(amt), crit, opt.color);
+  if (crit) S.shake = Math.max(S.shake, 0.12);
+  if (e.hp <= 0) kill(e);
+}
+function addText(x, y, txt, crit, color, small) {
+  S.texts.push({ x: x + rnd(-0.15, 0.15), y, txt, crit, color: color || '#ffffff', t: 0, life: crit ? 1.15 : 0.8, small, rot: crit ? rnd(-0.18, 0.18) : 0 });
+  if (S.texts.length > 90) S.texts.shift();
+}
+function kill(e) {
+  e.dead = true; S.kills++;
+  const k = KINDS[e.k];
+  S.drops.push({ x: e.x + e.ox, y: e.y + e.oy, v: k.drop, t: 0, sx: 0, sy: 0 });
+  puff(e.x + e.ox, e.y + e.oy, k.col);
+}
+const puffs = [];
+function puff(x, y, col) { for (let i = 0; i < 8; i++) puffs.push({ x, y, vx: rnd(-1.5, 1.5), vy: rnd(-1.8, 0.6), t: 0, col }); }
+
+// ---------- update ----------
+function update(dt) {
+  S.t += dt;
+  if (flowDirty) { computeFlow(); for (const e of S.enemies) retarget(e); }
+  S.bonkCd = Math.max(0, S.bonkCd - dt);
+  S.shake = Math.max(0, S.shake - dt);
+  for (let i = 0; i < N; i++) { if (S.cd[i] > 0) S.cd[i] -= dt; if (S.anim[i] > 0) S.anim[i] -= dt; }
+
+  if (S.phase === 'wave') {
+    S.spawnT += dt;
+    while (S.queue.length && S.queue[0].t <= S.spawnT) spawn(S.queue.shift());
+  }
+  // enemies
+  for (const e of S.enemies) {
+    if (e.dead) continue;
+    const k = KINDS[e.k];
+    e.flash = Math.max(0, e.flash - dt); e.slow = Math.max(0, e.slow - dt); e.bash = Math.max(0, e.bash - dt);
+    const cx = Math.floor(e.x), cy = Math.floor(e.y), here = inB(cx, cy) ? idx(cx, cy) : -1;
+    if (here >= 0 && S.wall[here] <= 0) {
+      const f = S.floor[here];
+      if (f === 'tar') e.slow = 1.0;
+      if (f === 'fire') { if (e.burn <= 0) e.burnT = 0.15; e.burn = FIRE.time; }
+      if (f === 'spikes' && S.cd[here] <= 0) {
+        S.cd[here] = SPIKE.cd; S.anim[here] = 0.35;
+        for (const o of S.enemies) if (!o.dead && Math.floor(o.x) === cx && Math.floor(o.y) === cy) hurt(o, SPIKE.dmg, { color: '#ffffff' });
+      }
+    }
+    if (e.dead) continue;
+    if (e.burn > 0) {
+      e.burn -= dt; e.burnT -= dt;
+      if (e.burnT <= 0) {
+        e.burnT += FIRE.tick;
+        const tarred = e.slow > 0;
+        hurt(e, FIRE.dmg * (tarred ? 2 : 1), { color: tarred ? '#ff5a1f' : '#ffb347', critChance: 0.08 });
+        if (tarred && !settings.tips.combo) { settings.tips.combo = 1; saveSettings(); toast('🔥⚫ <b>Combo!</b> Tar-soaked monsters burn double!', 3.5); }
+      }
+      if (e.dead) continue;
+    }
+    // movement
+    const tc = idx(e.tx, e.ty), tx = e.tx + 0.5, ty = e.ty + 0.5;
+    const dx = tx - e.x, dy = ty - e.y, dist = Math.hypot(dx, dy);
+    const sp = k.spd * (e.slow > 0 ? 0.45 : 1) * dt;
+    if (S.wall[tc] > 0) {
+      if (dist > 0.64) { e.x += dx / dist * Math.min(sp, dist - 0.64); e.y += dy / dist * Math.min(sp, dist - 0.64); }
+      else {
+        e.bash = 0.2;
+        S.wall[tc] -= k.bash * dt; S.anim[tc] = 0.15;
+        if (Math.random() < dt * 2) addText(tx, ty - 0.3, 'BASH', false, '#ffcf8a', true);
+        if (S.wall[tc] <= 0) {
+          S.wall[tc] = 0; if (S.arrow[tc]) S.arrow[tc] = 0;
+          flowDirty = true; puff(tx, ty, '#9a8f80'); addText(tx, ty, '💥 Wall broken!', false, '#ffcf8a', true);
+          coachEvent('wallBroken');
+        }
+      }
+    } else if (dist <= sp) {
+      e.x = tx; e.y = ty;
+      if (isKeep(e.tx, e.ty)) { reachKeep(e); continue; }
+      const n = nextStep(e.tx, e.ty, e.prev);
+      if (n) { e.prev = [n[0] - e.tx, n[1] - e.ty]; e.face = e.prev; e.tx = n[0]; e.ty = n[1]; }
+    } else { e.x += dx / dist * sp; e.y += dy / dist * sp; }
+  }
+  // arrow walls
+  for (let i = 0; i < N; i++) {
+    if (!S.arrow[i] || S.wall[i] <= 0 || S.cd[i] > 0) continue;
+    const wx = i % COLS + 0.5, wy = ((i / COLS) | 0) + 0.5;
+    let best = null, bd = ARROW.range;
+    for (const e of S.enemies) { if (e.dead) continue; const d = Math.hypot(e.x - wx, e.y - wy); if (d < bd) { bd = d; best = e; } }
+    if (best) { S.cd[i] = ARROW.cd; S.shots.push({ x: wx, y: wy, e: best, a: 0 }); S.anim[i] = 0.2; }
+  }
+  for (const s of S.shots) {
+    if (s.e.dead) { s.done = true; continue; }
+    const dx = s.e.x + s.e.ox - s.x, dy = s.e.y + s.e.oy - s.y, d = Math.hypot(dx, dy), sp = 10 * dt;
+    s.a = Math.atan2(dy, dx);
+    if (d <= sp + 0.1) { s.done = true; hurt(s.e, ARROW.dmg, { color: '#e8f4ff' }); }
+    else { s.x += dx / d * sp; s.y += dy / d * sp; }
+  }
+  S.shots = S.shots.filter(s => !s.done);
+  S.enemies = S.enemies.filter(e => !e.dead);
+  // drops fly to the materials counter (top-left corner)
+  for (const d of S.drops) {
+    d.t += dt;
+    if (d.t > 0.45) {
+      const p = Math.min(1, (d.t - 0.45) / 0.5);
+      if (!d.fx) { d.fx = d.x; d.fy = d.y; }
+      d.x = d.fx + (matsTarget().x - d.fx) * p * p; d.y = d.fy + (matsTarget().y - d.fy) * p * p;
+      if (p >= 1) { d.done = true; S.mats += d.v; bump('matsPill'); refreshUI(); }
+    }
+  }
+  S.drops = S.drops.filter(d => !d.done);
+  for (const t of S.texts) t.t += dt;
+  S.texts = S.texts.filter(t => t.t < t.life);
+  for (const p of puffs) { p.t += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 3 * dt; }
+  for (let i = puffs.length - 1; i >= 0; i--) if (puffs[i].t > 0.5) puffs.splice(i, 1);
+
+  if (S.phase === 'wave' && !S.queue.length && !S.enemies.length && !S.drops.length) waveDone();
+}
+function retarget(e) {
+  // walk back to the middle of the current square, then pick the new best way
+  let cx = Math.floor(e.x), cy = Math.floor(e.y);
+  if (!inB(cx, cy)) return;
+  if (S.wall[idx(cx, cy)] > 0) return;
+  e.tx = cx; e.ty = cy;
+}
+function reachKeep(e) {
+  e.dead = true;
+  const k = KINDS[e.k];
+  S.hp = Math.max(0, S.hp - k.hurt);
+  S.shake = 0.3;
+  addText(BX + 0.5, BY - 0.6, `-${k.hurt} ❤️`, false, '#ff6b6b');
+  const p = $('hpText').parentNode; p.classList.add('hurt'); setTimeout(() => p.classList.remove('hurt'), 250);
+  refreshUI();
+  if (S.hp <= 0) lose();
+}
+function matsTarget() { return { x: 0.3, y: -0.6 }; }
+
+// ---------- building ----------
+function unlocked(t) { return S.wave + 1 >= TOOLS[t].unlock || settings.allUnlocked; }
+function enemyOn(x, y) { return S.enemies.some(e => (Math.floor(e.x) === x && Math.floor(e.y) === y) || (e.tx === x && e.ty === y)); }
+function canPlace(t, x, y) {
+  if (!inB(x, y)) return 'Off the map';
+  const i = idx(x, y);
+  if (t === 'sell') return (S.wall[i] > 0 || S.floor[i]) ? '' : 'Nothing to remove here';
+  if (isKeep(x, y)) return 'That is your Keep';
+  if (gateAt(x, y) >= 0) return 'Keep the gate clear';
+  if (!unlocked(t)) return `${TOOLS[t].name} unlocks at wave ${TOOLS[t].unlock}`;
+  if (S.mats < TOOLS[t].cost) return `Need ${TOOLS[t].cost} 🪨`;
+  if (t === 'arrow') return S.wall[i] > 0 ? (S.arrow[i] ? 'Already has an Arrow Wall' : '') : 'Arrow Walls go on top of a wall';
+  if (S.wall[i] > 0 || S.floor[i]) return 'Square is taken';
+  if (t === 'wall' && enemyOn(x, y)) return 'A monster is in the way';
+  return '';
+}
+function place(t, x, y, quiet) {
+  const why = canPlace(t, x, y);
+  if (why) { if (!quiet) toast(why, 1.6); return false; }
+  const i = idx(x, y);
+  if (t === 'sell') {
+    const rate = S.phase === 'build' ? 1 : 0.5;
+    let back = 0;
+    if (S.wall[i] > 0) { back += TOOLS.wall.cost; if (S.arrow[i]) back += TOOLS.arrow.cost; S.wall[i] = 0; S.arrow[i] = 0; flowDirty = true; }
+    else if (S.floor[i]) { back += TOOLS[S.floor[i]].cost; S.floor[i] = ''; }
+    back = Math.floor(back * rate); S.mats += back;
+    addText(x + 0.5, y + 0.3, `+${back} 🪨`, false, '#9dff7a', true);
+  } else {
+    S.mats -= TOOLS[t].cost;
+    if (t === 'wall') { S.wall[i] = WALL_HP; flowDirty = true; }
+    else if (t === 'arrow') S.arrow[i] = 1;
+    else S.floor[i] = t;
+    S.anim[i] = 0.25;
+    settings.tips['built_' + t] = (settings.tips['built_' + t] || 0) + 1;
+  }
+  coachEvent('built', { t, x, y });
+  if (S.phase === 'build') saveGameSoon();
+  refreshUI();
+  return true;
+}
+let saveTimer = 0;
+function saveGameSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(saveGame, 400); }
+
+// ---------- canvas + drawing ----------
+const cv = $('cv'), ctx = cv.getContext('2d');
+let cs = 32, dpr = 1;
+function resize() {
+  const st = $('stage'), w = st.clientWidth - 12, h = st.clientHeight - 12;
+  cs = Math.max(14, Math.floor(Math.min(w / COLS, h / ROWS)));
+  dpr = Math.min(2, window.devicePixelRatio || 1);
+  cv.style.width = COLS * cs + 'px'; cv.style.height = ROWS * cs + 'px';
+  cv.width = Math.round(COLS * cs * dpr); cv.height = Math.round(ROWS * cs * dpr);
+  grassCache = null;
+}
+let grassCache = null;
+function drawGrass() {
+  if (!grassCache) {
+    grassCache = document.createElement('canvas'); grassCache.width = cv.width; grassCache.height = cv.height;
+    const g = grassCache.getContext('2d'); g.scale(dpr, dpr);
+    for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+      g.fillStyle = (x + y) % 2 ? '#5f9a4a' : '#68a552';
+      g.fillRect(x * cs, y * cs, cs, cs);
+      // little grass tufts (same every time)
+      const h = (x * 73 + y * 151) % 7;
+      if (h < 3) { g.fillStyle = 'rgba(30,70,25,.35)'; g.fillRect(x * cs + cs * (0.2 + h * 0.2), y * cs + cs * 0.6, cs * 0.06, cs * 0.14); g.fillRect(x * cs + cs * (0.28 + h * 0.2), y * cs + cs * 0.56, cs * 0.06, cs * 0.18); }
+    }
+    // gates: dirt and stone arches
+    for (const gt of GATES) {
+      g.fillStyle = '#a8875a'; g.fillRect(gt.x * cs, gt.y * cs, cs, cs);
+      g.fillStyle = '#5b5048';
+      if (gt.dx) { g.fillRect(gt.x * cs, (gt.y - 0.15) * cs, cs, cs * 0.18); g.fillRect(gt.x * cs, (gt.y + 0.97) * cs, cs, cs * 0.18); }
+      else { g.fillRect((gt.x - 0.15) * cs, gt.y * cs, cs * 0.18, cs); g.fillRect((gt.x + 0.97) * cs, gt.y * cs, cs * 0.18, cs); }
+    }
+  }
+  ctx.drawImage(grassCache, 0, 0, cv.width, cv.height, 0, 0, COLS * cs, ROWS * cs);
+}
+function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h); }
+function drawKeep() {
+  const x0 = (BX - 1) * cs, y0 = (BY - 1) * cs, s = cs * 3;
+  ctx.fillStyle = '#7d7468'; rr(x0 + cs * 0.15, y0 + cs * 0.15, s - cs * 0.3, s - cs * 0.3, cs * 0.2); ctx.fill();
+  ctx.fillStyle = '#9c9284'; rr(x0 + cs * 0.35, y0 + cs * 0.35, s - cs * 0.7, s - cs * 0.7, cs * 0.15); ctx.fill();
+  for (const [tx, ty] of [[0, 0], [2, 0], [0, 2], [2, 2]]) {
+    ctx.fillStyle = '#6a6258'; ctx.beginPath(); ctx.arc(x0 + (tx + 0.5) * cs, y0 + (ty + 0.5) * cs, cs * 0.42, 0, 7); ctx.fill();
+    ctx.fillStyle = '#8b8275'; ctx.beginPath(); ctx.arc(x0 + (tx + 0.5) * cs, y0 + (ty + 0.5) * cs, cs * 0.3, 0, 7); ctx.fill();
+  }
+  ctx.fillStyle = '#4a3a2a'; ctx.fillRect(x0 + cs * 1.35, y0 + cs * 1.25, cs * 0.3, cs * 0.6);
+  // flag (waves)
+  const fx = x0 + cs * 1.5, fy = y0 + cs * 0.55;
+  ctx.strokeStyle = '#3a2d20'; ctx.lineWidth = cs * 0.06; ctx.beginPath(); ctx.moveTo(fx, fy + cs * 0.75); ctx.lineTo(fx, fy - cs * 0.3); ctx.stroke();
+  const wv = Math.sin(S.t * 4) * cs * 0.06;
+  ctx.fillStyle = S.hp > KEEP_HP / 3 ? '#e0532f' : '#7a2b2b';
+  ctx.beginPath(); ctx.moveTo(fx, fy - cs * 0.3); ctx.quadraticCurveTo(fx + cs * 0.3, fy - cs * 0.3 + wv, fx + cs * 0.55, fy - cs * 0.15); ctx.quadraticCurveTo(fx + cs * 0.3, fy + wv, fx, fy); ctx.fill();
+  ctx.fillStyle = '#ffe9a8'; ctx.font = `bold ${cs * 0.28}px Bangers, sans-serif`; ctx.textAlign = 'center'; ctx.fillText('Ω', fx + cs * 0.22, fy - cs * 0.07);
+}
+function drawFloorTrap(i) {
+  const f = S.floor[i]; if (!f) return;
+  const x = (i % COLS) * cs, y = ((i / COLS) | 0) * cs, a = S.anim[i];
+  if (f === 'spikes') {
+    ctx.fillStyle = '#5a5550'; rr(x + cs * 0.08, y + cs * 0.08, cs * 0.84, cs * 0.84, cs * 0.1); ctx.fill();
+    const up = a > 0 ? 1 : 0.55;
+    for (const [sx, sy] of [[0.3, 0.3], [0.7, 0.3], [0.3, 0.7], [0.7, 0.7], [0.5, 0.5]]) {
+      ctx.fillStyle = a > 0 ? '#f2f2f2' : '#c5c8cc';
+      ctx.beginPath(); ctx.moveTo(x + (sx - 0.12) * cs, y + (sy + 0.1) * cs); ctx.lineTo(x + sx * cs, y + (sy + 0.1 - 0.3 * up) * cs); ctx.lineTo(x + (sx + 0.12) * cs, y + (sy + 0.1) * cs); ctx.fill();
+    }
+  } else if (f === 'tar') {
+    ctx.fillStyle = '#1d1a1f';
+    ctx.beginPath(); ctx.ellipse(x + cs * 0.5, y + cs * 0.52, cs * 0.44, cs * 0.38, 0, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(x + cs * 0.2, y + cs * 0.25, cs * 0.12, 0, 7); ctx.arc(x + cs * 0.82, y + cs * 0.75, cs * 0.1, 0, 7); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.22)'; ctx.beginPath(); ctx.ellipse(x + cs * 0.38, y + cs * 0.4, cs * 0.12, cs * 0.06, -0.5, 0, 7); ctx.fill();
+    const b = (S.t * 0.7 + i * 0.37) % 1; ctx.strokeStyle = `rgba(120,110,130,${0.6 - b * 0.6})`; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(x + cs * 0.6, y + cs * 0.55, cs * 0.05 + b * cs * 0.1, 0, 7); ctx.stroke();
+  } else if (f === 'fire') {
+    ctx.fillStyle = '#3c2a22'; rr(x + cs * 0.1, y + cs * 0.1, cs * 0.8, cs * 0.8, cs * 0.12); ctx.fill();
+    ctx.strokeStyle = '#6e5244'; ctx.lineWidth = cs * 0.05;
+    for (let k = 1; k < 4; k++) { ctx.beginPath(); ctx.moveTo(x + cs * 0.15, y + cs * k * 0.25); ctx.lineTo(x + cs * 0.85, y + cs * k * 0.25); ctx.stroke(); }
+    for (let k = 0; k < 3; k++) {
+      const fl = 0.75 + 0.25 * Math.sin(S.t * 11 + k * 2 + i);
+      const fxp = x + cs * (0.28 + k * 0.22), fb = y + cs * 0.8;
+      ctx.fillStyle = '#ff7a1a'; ctx.beginPath(); ctx.moveTo(fxp - cs * 0.11, fb); ctx.quadraticCurveTo(fxp - cs * 0.1, fb - cs * 0.35 * fl, fxp, fb - cs * 0.55 * fl); ctx.quadraticCurveTo(fxp + cs * 0.1, fb - cs * 0.35 * fl, fxp + cs * 0.11, fb); ctx.fill();
+      ctx.fillStyle = '#ffd24a'; ctx.beginPath(); ctx.moveTo(fxp - cs * 0.05, fb); ctx.quadraticCurveTo(fxp, fb - cs * 0.3 * fl, fxp + cs * 0.05, fb); ctx.fill();
+    }
+  }
+}
+function drawWall(i) {
+  if (S.wall[i] <= 0) return;
+  const x = (i % COLS) * cs, y = ((i / COLS) | 0) * cs;
+  const sh = S.anim[i] > 0 && S.wall[i] < WALL_HP ? rnd(-1.5, 1.5) : 0;
+  ctx.save(); ctx.translate(sh, 0);
+  ctx.fillStyle = '#4e4a45'; ctx.fillRect(x + 1, y + 1, cs - 2, cs - 2);
+  ctx.fillStyle = '#8d877d'; ctx.fillRect(x + 2, y + 2, cs - 4, cs - 6);
+  ctx.fillStyle = '#a7a196'; ctx.fillRect(x + 2, y + 2, cs - 4, cs * 0.12);
+  ctx.strokeStyle = '#5e5953'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(x + 2, y + cs * 0.5); ctx.lineTo(x + cs - 2, y + cs * 0.5);
+  ctx.moveTo(x + cs * 0.5, y + 2); ctx.lineTo(x + cs * 0.5, y + cs * 0.5); ctx.moveTo(x + cs * 0.25, y + cs * 0.5); ctx.lineTo(x + cs * 0.25, y + cs - 4); ctx.moveTo(x + cs * 0.75, y + cs * 0.5); ctx.lineTo(x + cs * 0.75, y + cs - 4); ctx.stroke();
+  const hpF = S.wall[i] / WALL_HP;
+  if (hpF < 0.66) { ctx.strokeStyle = '#2b2824'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(x + cs * 0.2, y + cs * 0.15); ctx.lineTo(x + cs * 0.4, y + cs * 0.4); ctx.lineTo(x + cs * 0.3, y + cs * 0.7); ctx.stroke(); }
+  if (hpF < 0.33) { ctx.beginPath(); ctx.moveTo(x + cs * 0.8, y + cs * 0.2); ctx.lineTo(x + cs * 0.6, y + cs * 0.55); ctx.lineTo(x + cs * 0.75, y + cs * 0.85); ctx.stroke(); }
+  if (S.arrow[i]) {
+    ctx.fillStyle = '#6b4423'; rr(x + cs * 0.2, y + cs * 0.22, cs * 0.6, cs * 0.5, cs * 0.08); ctx.fill();
+    ctx.strokeStyle = '#2d1c0e'; ctx.lineWidth = cs * 0.07;
+    ctx.beginPath(); ctx.arc(x + cs * 0.5, y + cs * 0.62, cs * 0.28, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
+    ctx.strokeStyle = '#e8d7a8'; ctx.lineWidth = cs * 0.05; ctx.beginPath(); ctx.moveTo(x + cs * 0.5, y + cs * 0.68); ctx.lineTo(x + cs * 0.5, y + cs * (S.anim[i] > 0 ? 0.25 : 0.32)); ctx.stroke();
+  }
+  if (hpF < 1) bar(x + cs * 0.1, y - cs * 0.02, cs * 0.8, hpF, '#e8c25a');
+  ctx.restore();
+}
+function bar(x, y, w, f, col) {
+  ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(x - 1, y - 1, w + 2, cs * 0.1 + 2);
+  ctx.fillStyle = col; ctx.fillRect(x, y, w * Math.max(0, f), cs * 0.1);
+}
+function drawEnemy(e) {
+  const k = KINDS[e.k], px = (e.x + e.ox) * cs, r = k.r * cs;
+  const hop = e.bash > 0 ? Math.abs(Math.sin(S.t * 18)) * cs * 0.06 : Math.abs(Math.sin(S.t * 9 + e.wob)) * cs * 0.05;
+  const py = (e.y + e.oy) * cs - hop;
+  ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.beginPath(); ctx.ellipse(px, (e.y + e.oy) * cs + r * 0.8, r * 0.9, r * 0.35, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = e.flash > 0 ? '#ffffff' : k.dark; ctx.beginPath(); ctx.arc(px, py, r, 0, 7); ctx.fill();
+  ctx.fillStyle = e.flash > 0 ? '#ffffff' : k.col; ctx.beginPath(); ctx.arc(px, py - r * 0.12, r * 0.86, 0, 7); ctx.fill();
+  if (e.k === 'boulder' || e.k === 'boss') { // rocky back plates
+    ctx.fillStyle = k.dark; for (let j = 0; j < 3; j++) { ctx.beginPath(); ctx.arc(px + (j - 1) * r * 0.5, py - r * 0.7, r * 0.25, 0, 7); ctx.fill(); }
+  }
+  if (e.k === 'scut') { ctx.strokeStyle = k.dark; ctx.lineWidth = 2; for (const s of [-1, 1]) { ctx.beginPath(); ctx.moveTo(px + s * r * 0.4, py - r * 0.7); ctx.lineTo(px + s * r * 0.8, py - r * 1.3); ctx.stroke(); } }
+  // eyes look where it walks
+  const fx = e.face[0] * r * 0.25, fy = e.face[1] * r * 0.2;
+  for (const s of [-1, 1]) {
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(px + s * r * 0.35 + fx, py - r * 0.2 + fy, r * 0.24, 0, 7); ctx.fill();
+    ctx.fillStyle = '#1a1a1a'; ctx.beginPath(); ctx.arc(px + s * r * 0.35 + fx * 1.4, py - r * 0.2 + fy * 1.4, r * 0.12, 0, 7); ctx.fill();
+  }
+  if (e.k === 'boss') { ctx.fillStyle = '#fff'; for (let j = -2; j <= 2; j++) { ctx.beginPath(); ctx.moveTo(px + j * r * 0.15 - r * 0.06, py + r * 0.3); ctx.lineTo(px + j * r * 0.15, py + r * 0.48); ctx.lineTo(px + j * r * 0.15 + r * 0.06, py + r * 0.3); ctx.fill(); } }
+  if (e.slow > 0) { ctx.fillStyle = 'rgba(20,16,24,.75)'; for (let j = 0; j < 3; j++) { ctx.beginPath(); ctx.ellipse(px + (j - 1) * r * 0.5, py + r * 0.75, r * 0.12, r * 0.22, 0, 0, 7); ctx.fill(); } }
+  if (e.burn > 0) {
+    const fl = 0.8 + 0.2 * Math.sin(S.t * 20 + e.wob);
+    ctx.fillStyle = 'rgba(255,120,20,.9)'; ctx.beginPath(); ctx.moveTo(px - r * 0.4, py - r * 0.6); ctx.quadraticCurveTo(px, py - r * 1.9 * fl, px + r * 0.4, py - r * 0.6); ctx.fill();
+    ctx.fillStyle = 'rgba(255,220,80,.95)'; ctx.beginPath(); ctx.moveTo(px - r * 0.2, py - r * 0.65); ctx.quadraticCurveTo(px, py - r * 1.3 * fl, px + r * 0.2, py - r * 0.65); ctx.fill();
+  }
+  if (e.hp < e.max) bar(px - r, py - r - cs * 0.18, r * 2, e.hp / e.max, e.hp / e.max > 0.35 ? '#6ee06e' : '#ff5a5a');
+}
+function drawPaths() {
+  const show = S.phase === 'build';
+  const next = gatesFor(S.wave + 1), ps = paths();
+  for (const gi of [0, 1, 2, 3]) {
+    const active = next.includes(gi), g = GATES[gi];
+    if (active) { // flashing arrow at the gate
+      const a = 0.55 + 0.45 * Math.sin(S.t * 6);
+      const cx = (g.x + 0.5) * cs, cy = (g.y + 0.5) * cs;
+      ctx.save(); ctx.translate(cx, cy); ctx.rotate(Math.atan2(-g.dy, -g.dx)); ctx.globalAlpha = S.phase === 'build' ? a : 0.35;
+      ctx.fillStyle = '#ff4a3a'; ctx.beginPath(); ctx.moveTo(cs * 0.38, 0); ctx.lineTo(-cs * 0.18, -cs * 0.3); ctx.lineTo(-cs * 0.05, 0); ctx.lineTo(-cs * 0.18, cs * 0.3); ctx.fill();
+      ctx.restore();
+    }
+    if (!show || !active) continue;
+    const p = ps[gi];
+    ctx.lineWidth = Math.max(2, cs * 0.09); ctx.setLineDash([cs * 0.12, cs * 0.16]); ctx.lineDashOffset = -S.t * cs * 0.8;
+    for (let j = 1; j < p.cells.length; j++) {
+      const [ax, ay] = p.cells[j - 1], [bx, by] = p.cells[j];
+      const blocked = S.wall[idx(bx, by)] > 0;
+      ctx.strokeStyle = blocked ? 'rgba(255,60,50,.95)' : 'rgba(255,245,190,.85)';
+      ctx.beginPath(); ctx.moveTo((ax + 0.5) * cs, (ay + 0.5) * cs); ctx.lineTo((bx + 0.5) * cs, (by + 0.5) * cs); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+  }
+}
+function drawPathMarks() {
+  if (S.phase !== 'build') return;
+  const next = gatesFor(S.wave + 1), ps = paths();
+  for (const gi of next) {
+    const p = ps[gi], g = GATES[gi];
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (const [bx, by] of p.cells) if (S.wall[idx(bx, by)] > 0) {
+      const pulse = 1 + 0.15 * Math.sin(S.t * 8);
+      ctx.font = `${cs * 0.6 * pulse}px sans-serif`; ctx.fillText('💥', (bx + 0.5) * cs, (by + 0.5) * cs);
+    }
+    // step count label just inside the gate
+    const lx = (g.x + 0.5 - g.dx * 1.7) * cs, ly = (g.y + 0.5 - g.dy * 1.4) * cs + (g.dx ? -cs * 0.8 : 0);
+    const label = p.walls ? 'Blocked! They will bash 💥' : `${p.steps} steps`;
+    ctx.font = `bold ${Math.max(11, cs * 0.36)}px "Trebuchet MS", Roboto, sans-serif`;
+    const w = ctx.measureText(label).width + cs * 0.3;
+    const cx = Math.min(Math.max(lx, w / 2 + 2), COLS * cs - w / 2 - 2);
+    ctx.fillStyle = p.walls ? 'rgba(150,20,20,.92)' : 'rgba(20,30,20,.8)'; rr(cx - w / 2, ly - cs * 0.25, w, cs * 0.5, cs * 0.12); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.fillText(label, cx, ly);
+  }
+}
+function drawText(t) {
+  const p = t.t / t.life, x = t.x * cs;
+  let y = t.y * cs - p * cs * (t.crit ? 0.9 : 0.7);
+  ctx.save(); ctx.globalAlpha = p > 0.7 ? 1 - (p - 0.7) / 0.3 : 1;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  if (t.crit) {
+    const sc = p < 0.12 ? 1.9 - p / 0.12 * 0.9 : 1;
+    ctx.translate(x, y); ctx.rotate(t.rot); ctx.scale(sc, sc);
+    const sz = Math.max(20, cs * 0.85);
+    ctx.font = `${sz}px Bangers, Impact, "Arial Black", sans-serif`;
+    ctx.lineWidth = sz * 0.16; ctx.strokeStyle = '#5a1e00'; ctx.lineJoin = 'round';
+    const txt = t.txt + '!';
+    ctx.strokeText(txt, 0, 0);
+    const gr = ctx.createLinearGradient(0, -sz / 2, 0, sz / 2); gr.addColorStop(0, '#fff36a'); gr.addColorStop(1, '#ff7a00');
+    ctx.fillStyle = gr; ctx.fillText(txt, 0, 0);
+    ctx.font = `${sz * 0.42}px Bangers, Impact, sans-serif`; ctx.lineWidth = sz * 0.1; ctx.strokeText('CRIT', 0, -sz * 0.62); ctx.fillStyle = '#ffe15a'; ctx.fillText('CRIT', 0, -sz * 0.62);
+  } else {
+    const sz = t.small ? Math.max(10, cs * 0.3) : Math.max(12, cs * 0.42);
+    ctx.font = `bold ${sz}px "Trebuchet MS", Roboto, Arial, sans-serif`;
+    ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.75)'; ctx.lineJoin = 'round';
+    ctx.strokeText(t.txt, x, y); ctx.fillStyle = t.color; ctx.fillText(t.txt, x, y);
+  }
+  ctx.restore();
+}
+let hover = null;
+function draw() {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (S.shake > 0) ctx.translate(rnd(-1, 1) * S.shake * 14, rnd(-1, 1) * S.shake * 14);
+  drawGrass();
+  for (let i = 0; i < N; i++) drawFloorTrap(i);
+  drawPaths();
+  // tutorial highlight squares
+  if (coach.hl && coach.hl.length) {
+    const a = 0.45 + 0.4 * Math.sin(S.t * 7);
+    ctx.strokeStyle = `rgba(255,225,80,${a})`; ctx.lineWidth = 3;
+    ctx.fillStyle = `rgba(255,225,80,${a * 0.3})`;
+    for (const [x, y] of coach.hl) { ctx.fillRect(x * cs + 2, y * cs + 2, cs - 4, cs - 4); ctx.strokeRect(x * cs + 2, y * cs + 2, cs - 4, cs - 4); }
+  }
+  drawKeep();
+  for (let i = 0; i < N; i++) drawWall(i);
+  drawPathMarks();
+  for (const e of S.enemies) drawEnemy(e);
+  for (const s of S.shots) {
+    ctx.save(); ctx.translate(s.x * cs, s.y * cs); ctx.rotate(s.a);
+    ctx.strokeStyle = '#3a2410'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(-cs * 0.25, 0); ctx.lineTo(cs * 0.1, 0); ctx.stroke();
+    ctx.fillStyle = '#ddd'; ctx.beginPath(); ctx.moveTo(cs * 0.18, 0); ctx.lineTo(cs * 0.06, -cs * 0.06); ctx.lineTo(cs * 0.06, cs * 0.06); ctx.fill();
+    ctx.restore();
+  }
+  for (const p of puffs) { ctx.globalAlpha = 1 - p.t / 0.5; ctx.fillStyle = p.col; ctx.beginPath(); ctx.arc(p.x * cs, p.y * cs, cs * 0.08, 0, 7); ctx.fill(); }
+  ctx.globalAlpha = 1;
+  for (const d of S.drops) {
+    const b = d.t < 0.45 ? Math.sin(d.t / 0.45 * Math.PI) * cs * 0.35 : 0;
+    ctx.font = `${cs * 0.45}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('🪨', d.x * cs, d.y * cs - b);
+    if (d.t < 0.6) { ctx.font = `bold ${Math.max(11, cs * 0.32)}px "Trebuchet MS", Roboto, sans-serif`; ctx.lineWidth = 3; ctx.strokeStyle = '#123'; ctx.strokeText('+' + d.v, d.x * cs + cs * 0.35, d.y * cs - b - cs * 0.25); ctx.fillStyle = '#9dff7a'; ctx.fillText('+' + d.v, d.x * cs + cs * 0.35, d.y * cs - b - cs * 0.25); }
+  }
+  // hover ghost
+  if (hover && !overlayOpen()) {
+    const [hx, hy] = hover, why = canPlace(tool, hx, hy);
+    ctx.strokeStyle = why ? 'rgba(255,80,80,.9)' : 'rgba(140,255,140,.95)'; ctx.lineWidth = 2.5; ctx.strokeRect(hx * cs + 1.5, hy * cs + 1.5, cs - 3, cs - 3);
+    if (!why && tool !== 'sell') { ctx.globalAlpha = 0.6; ctx.font = `${cs * 0.55}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(TOOLS[tool].icon, (hx + 0.5) * cs, (hy + 0.5) * cs); ctx.globalAlpha = 1; }
+  }
+  for (const t of S.texts) drawText(t);
+  if (bannerState && bannerState.t < 2.2) {
+    const b = bannerState, p = b.t / 2.2;
+    ctx.save(); ctx.globalAlpha = p > 0.75 ? 1 - (p - 0.75) / 0.25 : Math.min(1, p * 8);
+    const sz = Math.max(28, cs * 1.3);
+    ctx.font = `${sz}px Bangers, Impact, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.lineWidth = sz * 0.14; ctx.strokeStyle = '#1a0f05'; ctx.lineJoin = 'round';
+    ctx.strokeText(b.txt, COLS * cs / 2, ROWS * cs * 0.28); ctx.fillStyle = b.col; ctx.fillText(b.txt, COLS * cs / 2, ROWS * cs * 0.28);
+    ctx.restore();
+  }
+}
+let bannerState = null;
+function banner(txt, col) { bannerState = { txt, col, t: 0 }; }
+
+// ---------- input ----------
+let tool = 'wall', dragging = false, lastCell = null;
+function cellAt(ev) {
+  const r = cv.getBoundingClientRect();
+  return [Math.floor((ev.clientX - r.left) / cs), Math.floor((ev.clientY - r.top) / cs), (ev.clientX - r.left) / cs, (ev.clientY - r.top) / cs];
+}
+function tryBonk(fx, fy) {
+  if (S.phase !== 'wave') return false;
+  let best = null, bd = 0.6;
+  for (const e of S.enemies) { const d = Math.hypot(e.x + e.ox - fx, e.y + e.oy - fy); if (d < bd + KINDS[e.k].r * 0.5) { bd = d; best = e; } }
+  if (!best) return false;
+  if (S.bonkCd <= 0) {
+    S.bonkCd = BONK.cd;
+    hurt(best, BONK.dmg, { critChance: 0.22, color: '#bfe3ff' });
+    puff(fx, fy, '#ffffff');
+    settings.tips.bonks = (settings.tips.bonks || 0) + 1;
+    coachEvent('bonk');
+  }
+  return true;
+}
+cv.addEventListener('pointerdown', ev => {
+  if (overlayOpen()) return;
+  ev.preventDefault();
+  const [x, y, fx, fy] = cellAt(ev);
+  if (ev.button === 2) { place('sell', x, y); return; }
+  if (tryBonk(fx, fy)) return;
+  cv.setPointerCapture(ev.pointerId);
+  dragging = true; lastCell = x + ',' + y;
+  place(tool, x, y);
+});
+cv.addEventListener('pointermove', ev => {
+  const [x, y] = cellAt(ev);
+  hover = inB(x, y) && ev.pointerType === 'mouse' ? [x, y] : null;
+  if (!dragging) return;
+  const key = x + ',' + y;
+  if (key !== lastCell) { lastCell = key; if (tool !== 'arrow') place(tool, x, y, true); }
+});
+const endDrag = () => { dragging = false; lastCell = null; };
+cv.addEventListener('pointerup', endDrag); cv.addEventListener('pointercancel', endDrag);
+cv.addEventListener('pointerleave', () => { hover = null; });
+cv.addEventListener('contextmenu', ev => ev.preventDefault());
+window.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape') { overlayOpen() ? (S.phase !== 'title' && closeOverlay()) : openMenu(); return; }
+  if (overlayOpen()) return;
+  const n = parseInt(ev.key, 10);
+  if (n >= 1 && n <= TOOL_ORDER.length) selectTool(TOOL_ORDER[n - 1]);
+  if (ev.key === ' ') { ev.preventDefault(); startWave(); }
+  if (ev.key === 'f' || ev.key === 'F') toggleSpeed();
+});
+
+// ---------- UI ----------
+function buildTools() {
+  const nav = $('tools'); nav.innerHTML = '';
+  TOOL_ORDER.forEach((t, i) => {
+    const b = document.createElement('button'); b.className = 'tool'; b.dataset.t = t;
+    b.innerHTML = `<span class="key">${i + 1}</span><span class="ic">${TOOLS[t].icon}</span><span class="nm">${TOOLS[t].name}</span><span class="cs">${TOOLS[t].cost ? TOOLS[t].cost + ' 🪨' : 'refund'}</span>`;
+    b.onclick = () => selectTool(t);
+    nav.appendChild(b);
+  });
+}
+function selectTool(t) {
+  if (!unlocked(t)) { toast(`${TOOLS[t].icon} ${TOOLS[t].name} unlocks at wave ${TOOLS[t].unlock}`, 1.8); return; }
+  tool = t; coachEvent('tool', { t }); refreshUI();
+}
+function refreshUI() {
+  if (!S) return;
+  $('hpText').textContent = S.hp;
+  $('matsText').textContent = S.mats;
+  $('waveText').textContent = S.phase === 'wave' ? `${S.wave + 1}` : `${S.wave + 1}` + (S.endless ? '' : ` / ${FINAL_WAVE}`);
+  const bs = $('btnStart');
+  bs.disabled = S.phase !== 'build';
+  bs.textContent = S.phase === 'wave' ? '⚔️ Wave on!' : `▶ Start Wave ${S.wave + 1}`;
+  bs.classList.toggle('pulse', S.phase === 'build' && coach.want === 'go');
+  $('btnSpeed').textContent = `⏩ ${settings.speed}x`;
+  for (const b of document.querySelectorAll('.tool')) {
+    const t = b.dataset.t;
+    b.classList.toggle('sel', t === tool);
+    b.classList.toggle('locked', !unlocked(t));
+    b.classList.toggle('poor', unlocked(t) && TOOLS[t].cost > S.mats);
+    b.classList.toggle('glow', coach.glow === t && tool !== t);
+    b.querySelector('.cs').textContent = unlocked(t) ? (TOOLS[t].cost ? TOOLS[t].cost + ' 🪨' : 'refund') : `🔒 wave ${TOOLS[t].unlock}`;
+  }
+  $('toolTip').textContent = `${TOOLS[tool].icon} ${TOOLS[tool].name}: ${TOOLS[tool].tip}`;
+}
+function bump(id) { const el = $(id); el.classList.add('bump'); clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('bump'), 160); }
+let toastT = 0;
+function toast(html, secs) { const t = $('toast'); t.innerHTML = html; t.classList.remove('hidden'); toastT = secs || 2; }
+function toggleSpeed() { settings.speed = settings.speed === 1 ? 2 : 1; saveSettings(); refreshUI(); }
+function overlayOpen() { return !$('overlay').classList.contains('hidden'); }
+let paused = false;
+function openOverlay(html) { $('panel').innerHTML = html; $('overlay').classList.remove('hidden'); paused = true; }
+function closeOverlay() { $('overlay').classList.add('hidden'); paused = false; }
+
+function rulesHtml() {
+  return `<ul>
+    <li>🏰 Monsters walk from the <b>flashing gates</b> to your <b>Keep</b> in the middle. Each one that gets there takes ❤️.</li>
+    <li>🧱 <b>Walls</b> change their path. If there is <b>any</b> open way, they take it, even a long one. Long path = more time in your traps.</li>
+    <li>💥 If you close <b>every</b> way, they <b>bash through</b> your walls instead. The path line turns red where they will smash.</li>
+    <li>🔺 <b>Spikes</b> stab, ⚫ <b>Tar</b> slows, 🔥 <b>Fire</b> burns (double on tar!), 🏹 <b>Arrow Walls</b> sit on a wall and shoot.</li>
+    <li>👊 Tap or click a monster during a wave to <b>bonk</b> it.</li>
+    <li><span class="crit">123!</span> Big orange numbers are <b>critical hits</b>: double damage.</li>
+    <li>🪨 Defeated monsters drop <b>materials</b>. You also get a bonus for each wave you clear.</li>
+    <li>⌨️ Keys: 1-6 pick a tool, Space starts the wave, F changes speed, right-click removes.</li>
+  </ul>`;
+}
+function showTitle() {
+  S = S || freshState(); S.phase = S.phase || 'build';
+  const cont = hasSave();
+  let w = 0; try { w = JSON.parse(localStorage.getItem(SAVE_KEY)).wave; } catch (e) {}
+  openOverlay(`<h1>${CFG.name}</h1>
+    <p>Monsters are coming from every side! Build <b>walls</b> to make them walk the long way, and line the path with <b>traps</b>.</p>
+    <div class="row">
+      ${cont ? `<button id="tContinue" class="go">▶ Continue (wave ${w + 1})</button>` : ''}
+      <button id="tNew" class="${cont ? '' : 'go'}">${cont ? 'New game' : '▶ Play'}</button>
+    </div>
+    <p class="sub"><label><input type="checkbox" id="tGuide" ${settings.guide ? 'checked' : ''}> Show the step-by-step guide</label></p>
+    <p class="sub">Preview build ${CFG.build}. Saves on this device only. No sign-in.</p>`);
+  $('tGuide').onchange = e => { settings.guide = e.target.checked; saveSettings(); };
+  if (cont) $('tContinue').onclick = () => { loadGame(); flowDirty = true; closeOverlay(); coachStart(true); refreshUI(); };
+  $('tNew').onclick = () => { if (cont && !confirmNew()) return; newGame(); };
+}
+let confirmArmed = false;
+function confirmNew() { if (confirmArmed) return true; confirmArmed = true; $('tNew').textContent = 'Tap again to start over'; return false; }
+function newGame() {
+  S = freshState(); flowDirty = true; tool = 'wall';
+  try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
+  closeOverlay(); confirmArmed = false;
+  coachStart(false); refreshUI();
+}
+function openMenu() {
+  if (!S || S.phase === 'title') return;
+  openOverlay(`<h2>Paused</h2>${rulesHtml()}
+    <div class="row"><button id="mResume" class="go">▶ Resume</button><button id="mGuide">${settings.guide ? 'Turn guide off' : 'Turn guide on'}</button><button id="mTitle">Title screen</button></div>
+    <p class="sub">${CFG.name} preview build ${CFG.build}</p>`);
+  $('mResume').onclick = closeOverlay;
+  $('mGuide').onclick = () => { settings.guide = !settings.guide; saveSettings(); if (!settings.guide) coachHide(); closeOverlay(); };
+  $('mTitle').onclick = () => { saveGame(); S.enemies = []; S.queue = []; showTitle(); };
+}
+function lose() {
+  S.phase = 'over';
+  setTimeout(() => {
+    openOverlay(`<h2>The Keep fell! 😵</h2><p>You made it to <b>wave ${S.wave + 1}</b>.</p>
+      <p>Tip: make the path longer and put tar in front of spikes and fire.</p>
+      <div class="row"><button id="lRetry" class="go">↻ Try wave ${S.wave + 1} again</button><button id="lNew">New game</button></div>`);
+    $('lRetry').onclick = () => { if (!loadGame()) S = freshState(); S.hp = Math.max(S.hp, 10); flowDirty = true; closeOverlay(); refreshUI(); };
+    $('lNew').onclick = newGame;
+  }, 700);
+}
+function showWin() {
+  openOverlay(`<h1>You held the Keep! 🎉</h1><p>All ${FINAL_WAVE} waves beaten, Rockjaw included.</p>
+    <p>That is the end of this preview. Keep going in <b>endless mode</b>, where waves keep getting bigger.</p>
+    <div class="row"><button id="wEnd" class="go">♾️ Endless mode</button><button id="wNew">New game</button></div>`);
+  $('wEnd').onclick = () => { S.endless = true; saveGame(); closeOverlay(); refreshUI(); };
+  $('wNew').onclick = newGame;
+}
+
+// ---------- guide (coach) ----------
+// Suggested first wall: a line across the west lane, so the path bends around it.
+const SUGGEST_WALL = [[5, 4], [5, 5], [5, 6], [5, 7], [5, 8], [5, 9], [5, 10]];
+const coach = { step: null, hl: null, glow: null, want: null };
+const STEPS = {
+  intro: { text: () => `👋 Welcome, Keeper! Monsters want to smash your <b>Keep</b> 🏰 in the middle. Your job: build <b>walls</b> so they walk a long path, and fill that path with <b>traps</b>.`, next: 'gate' },
+  gate: { text: () => `Monsters come in at the <b>flashing red arrow</b> 🚩. The moving dotted line shows the way they will walk <b>right now</b>: straight to your Keep. Let's make it longer!`, next: 'walls' },
+  walls: { text: () => `Pick <b>🧱 Wall</b> (already picked) and <b>drag across the glowing squares</b> to build a wall line. Watch the dotted path.`, hl: () => SUGGEST_WALL.filter(([x, y]) => !(S.wall[idx(x, y)] > 0)), glow: 'wall', want: 'walls' },
+  bend: { text: () => `See it? The path now <b>bends around</b> your wall. Monsters always take an open way, even a long one. More steps = more time in your traps.<br>💥 But if you close <b>every</b> way, they will <b>bash through</b> a wall instead.`, next: 'spikes' },
+  spikes: { text: () => `Now pick <b>🔺 Spikes</b> and put them <b>on the dotted path</b>. They stab every monster that steps on them.`, hl: () => pathHl(), glow: 'spikes', want: 'spikes' },
+  tar: { text: () => `<b>⚫ Tar</b> slows monsters down, so they stand on your traps longer. Put tar on the path <b>right before</b> your spikes.`, hl: () => pathHl(), glow: 'tar', want: 'tar' },
+  go: { text: () => `Looking good! Press <b>▶ Start Wave</b> (or Space) when you are ready.`, want: 'go' },
+  bonk: { text: () => `Here they come! <b>Tap or click a monster to bonk it</b> 👊. Watch for the big orange <b>CRIT!</b> numbers: that is double damage.`, top: true, want: 'bonk' },
+  drops: { text: () => `Wave cleared! 🎉 Defeated monsters dropped <b>🪨 materials</b>, plus you got a bonus. Spend them on more walls and traps. Make the path even longer!`, next: null },
+};
+function pathHl() {
+  const p = paths()[0];
+  return p.cells.slice(1, -1).filter(([x, y]) => !S.floor[idx(x, y)] && !(S.wall[idx(x, y)] > 0) && gateAt(x, y) < 0).slice(0, 40);
+}
+function coachStart(resume) {
+  if (!settings.guide || settings.tips.guideDone) { coachHide(); return; }
+  if (resume && S.wave > 0) { coachHide(); return; }
+  show('intro');
+}
+function show(step) {
+  const st = STEPS[step]; coach.step = step;
+  if (!st || !settings.guide) { coachHide(); return; }
+  coach.glow = st.glow || null; coach.want = st.want || null;
+  coach.hl = st.hl ? st.hl() : null;
+  $('coachText').innerHTML = st.text();
+  $('coach').classList.remove('hidden');
+  $('coach').classList.toggle('top', !!st.top);
+  $('coachNext').classList.toggle('hidden', !!st.want && step !== 'bonk');
+  $('coachNext').textContent = st.next === null || step === 'bonk' ? 'Got it 👍' : 'Next ▶';
+  refreshUI();
+}
+function coachHide() { coach.step = null; coach.hl = null; coach.glow = null; coach.want = null; $('coach').classList.add('hidden'); refreshUI(); }
+function simpleTip(html) {
+  if (!settings.guide) { toast(html, 4); return; }
+  coach.step = 'tip'; coach.hl = null; coach.glow = null; coach.want = null;
+  $('coachText').innerHTML = html; $('coach').classList.remove('hidden', 'top');
+  $('coachNext').classList.remove('hidden'); $('coachNext').textContent = 'Got it 👍';
+  refreshUI();
+}
+$('coachNext').onclick = () => {
+  const st = STEPS[coach.step];
+  if (coach.step === 'drops') { settings.tips.guideDone = 1; saveSettings(); }
+  if (st && st.next) show(st.next); else coachHide();
+};
+$('coachSkip').onclick = () => { settings.tips.guideDone = 1; saveSettings(); coachHide(); toast('Guide skipped. ☰ Menu has the rules any time.', 2.5); };
+function coachEvent(ev, d = {}) {
+  const s = coach.step;
+  if (ev === 'built') {
+    if (s === 'walls' || s === 'spikes' || s === 'tar') coach.hl = STEPS[s].hl();
+    if (s === 'walls' && (settings.tips.built_wall || 0) >= 5 && countWalls() >= 5) show('bend');
+    else if (s === 'spikes' && d.t === 'spikes') show('tar');
+    else if (s === 'tar' && d.t === 'tar') show('go');
+  }
+  if (ev === 'waveStart') {
+    if (s && s !== 'tip' && !settings.tips.guideDone && S.wave === 0) show('bonk');
+    else if (s === 'tip') coachHide();
+  }
+  if (ev === 'bonk' && s === 'bonk' && (settings.tips.bonks || 0) >= 3) setTimeout(() => { if (coach.step === 'bonk') coachHide(); }, 2500);
+  if (ev === 'waveDone') {
+    if (!settings.tips.guideDone && S.wave === 1 && settings.guide) { show('drops'); return; }
+    if (d.unlocked.includes('fire')) simpleTip(`🔥 <b>New trap: Fire!</b> It sets monsters on fire for a few seconds. Put it <b>right after tar</b> on the path: tar-soaked monsters burn <b>double</b>!`);
+    else if (d.unlocked.includes('arrow')) simpleTip(`🏹 <b>New: Arrow Wall!</b> Build it <b>on top of a wall</b> next to the path. It shoots monsters walking by.<br>⚠️ Next wave, monsters come from <b>two gates</b>. Check both dotted paths!`);
+    else if (gatesFor(d.next).length > gatesFor(d.next - 1).length) simpleTip(`⚠️ Next wave, monsters come from <b>${gatesFor(d.next).length} gates</b>. Look for the flashing red arrows and plan a path for each one.`);
+    else if (d.next === FINAL_WAVE) simpleTip(`👹 <b>Boss wave next!</b> Rockjaw has tons of health. Make your longest path yet.`);
+  }
+  if (ev === 'wallBroken' && !settings.tips.bashed) { settings.tips.bashed = 1; saveSettings(); toast('💥 They bashed a wall! That happens when there is no open way to the Keep.', 4); }
+  if (ev === 'tool') refreshUI();
+}
+function countWalls() { let c = 0; for (let i = 0; i < N; i++) if (S.wall[i] > 0) c++; return c; }
+
+// ---------- main loop ----------
+let last = performance.now();
+function frame(now) {
+  let dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (toastT > 0) { toastT -= dt; if (toastT <= 0) $('toast').classList.add('hidden'); }
+  if (bannerState) bannerState.t += dt;
+  if (!paused && S && S.phase !== 'over') { for (let k = 0; k < settings.speed; k++) update(dt); }
+  else if (S && S.phase === 'over') { S.t += dt; for (const t of S.texts) t.t += dt; }
+  if (S) draw();
+  requestAnimationFrame(frame);
+}
+$('btnStart').onclick = startWave;
+$('btnSpeed').onclick = toggleSpeed;
+$('btnMenu').onclick = openMenu;
+$('gameName').textContent = CFG.name; document.title = CFG.name;
+window.addEventListener('resize', resize);
+loadSettings(); buildTools(); resize();
+S = freshState(); computeFlow(); showTitle(); refreshUI();
+document.fonts && document.fonts.load('20px Bangers').catch(() => {});
+requestAnimationFrame(frame);
+// for testing in the browser console
+window.__td = { get S() { return S; }, place, startWave, update, paths, settings: () => settings };
+})();

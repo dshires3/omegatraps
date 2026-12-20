@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1b2a1f">
+<title>OmegaTraps</title>
+<meta name="claude:search" content="A top-down trap defense game. Monsters come from every side toward your Keep in the middle. Build walls so they walk the long way, then line the path with spikes, tar, fire and arrow walls. Defeated monsters drop materials for more traps.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="hud">
+  <div class="brand">🏰 <b id="gameName">OmegaTraps</b> <span class="beta">preview</span></div>
+  <div class="stats">
+    <span class="pill hp" title="Keep health. A monster that reaches the Keep takes some away.">❤️ <b id="hpText">20</b></span>
+    <span class="pill mats" id="matsPill" title="Materials: monsters drop them. Spend them on walls and traps.">🪨 <b id="matsText">0</b></span>
+    <span class="pill wave" title="Wave">🌊 Wave <b id="waveText">1</b></span>
+  </div>
+  <div class="btns">
+    <button id="btnStart" class="go">▶ Start Wave</button>
+    <button id="btnSpeed" title="Game speed">⏩ 1x</button>
+    <button id="btnMenu" title="Menu (Esc)">☰</button>
+  </div>
+</header>
+
+<div id="mid">
+<main id="stage">
+  <canvas id="cv"></canvas>
+  <div id="coach" class="hidden">
+    <div id="coachText"></div>
+    <div class="coachBtns"><button id="coachSkip" class="small ghost">Skip guide</button><button id="coachNext">Next ▶</button></div>
+  </div>
+  <div id="toast" class="hidden"></div>
+</main>
+
+<nav id="tools"></nav>
+</div>
+<div id="toolTip"></div>
+
+<div id="overlay" class="hidden"><div id="panel"></div></div>
+
+<script src="config.js"></script>
+<script src="game.js"></script>
+</body>
+</html>

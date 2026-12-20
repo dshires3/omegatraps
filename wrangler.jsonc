@@ -1,0 +1,9 @@
+{
+  // Cloudflare Workers Builds reads this file. "name" must match the Worker in the Cloudflare dashboard.
+  "name": "omegatraps",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./web" },
+  // TEST copy (same setup as the other OmegaQuests games): Worker "omegatraps-test", built from branch "next"
+  // with deploy command `npx wrangler deploy --env test`. The real game (Worker "omegatraps", branch main) ignores this.
+  "env": { "test": {} }
+}
