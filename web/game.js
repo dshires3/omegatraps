@@ -27,7 +27,7 @@ const TOOLS = {
   spikes: { name: 'Spikes',     icon: '🔺', cost: 15, unlock: 1, tip: 'Floor trap. Stabs every monster standing on it.' },
   tar:    { name: 'Tar',        icon: '⚫', cost: 10, unlock: 1, tip: 'Floor trap. Slows monsters down, so they stay in your traps longer.' },
   fire:   { name: 'Fire',       icon: '🔥', cost: 25, unlock: 2, tip: 'Floor trap. Sets monsters on fire. Burns double on tar-soaked monsters!' },
-  bounce: { name: 'Bounce',     icon: '🌀', cost: 25, unlock: 3, mount: true, tip: 'Goes on the SIDE of a wall or rock. Knocks a monster right in front of it back 2 squares, so it walks over your traps again.' },
+  bounce: { name: 'Bounce',     icon: '🌀', cost: 25, unlock: 3, mount: true, tip: 'Goes on the SIDE of a wall or rock. Knocks a monster in front of it 2 squares straight out. Aim it into a pocket of traps (a break room)!' },
   darts:  { name: 'Darts',      icon: '🎯', cost: 25, unlock: 4, mount: true, tip: 'Goes on the SIDE of a wall or rock. Shoots darts straight out at monsters up to 2 squares away.' },
   upgrade:{ name: 'Upgrade',    icon: '⬆️', cost: 0,  unlock: 1, tip: 'Tap a trap to make it Mk II, then Mk III: hits harder and resets faster.' },
   sell:   { name: 'Remove',     icon: '↩️', cost: 0,  unlock: 1, tip: 'Take back a wall or trap. Full refund between waves, half during a wave.' },
@@ -317,9 +317,9 @@ function update(dt) {
     if (m === 'darts') {
       S.shots.push({ x: wx + dx * 0.5, y: wy + dy * 0.5, e: best, a: Math.atan2(dy, dx), l });
     } else {
-      knockBack(best, best.k === 'boulder' ? 1 : BOUNCE.push);
+      knockAway(best, dx, dy, best.k === 'boulder' ? 1 : BOUNCE.push);
       hurt(best, BOUNCE.dmg * dmgMul(l), { color: '#9fe8ff' });
-      if (!settings.tips.bounced) { settings.tips.bounced = 1; saveSettings(); toast('🌀 <b>Boing!</b> Bounced back 2 squares. Now it has to walk over your traps again!', 3.5); }
+      if (!settings.tips.bounced) { settings.tips.bounced = 1; saveSettings(); toast('🌀 <b>Boing!</b> Knocked 2 squares away from the wall. Now it has to walk back over your traps!', 3.5); }
     }
   }
   for (const s of S.shots) {
@@ -348,6 +348,20 @@ function update(dt) {
   for (let i = puffs.length - 1; i >= 0; i--) if (puffs[i].t > 0.5) puffs.splice(i, 1);
 
   if (S.phase === 'wave' && !S.queue.length && !S.enemies.length && !S.drops.length) waveDone();
+}
+function knockAway(e, dx, dy, n) {
+  // push straight out from the trap's side, up to n squares, stopping at walls, rocks and the Keep.
+  // Point one at a side pocket full of traps and you have a "break room" (a recycler).
+  let cx = Math.floor(e.x), cy = Math.floor(e.y), moved = 0;
+  for (let k = 0; k < n; k++) {
+    const nx = cx + dx, ny = cy + dy;
+    if (!inB(nx, ny) || solid(idx(nx, ny)) || isKeep(nx, ny)) break;
+    cx = nx; cy = ny; moved++;
+  }
+  if (!moved) return;
+  e.kb = { fx: e.x, fy: e.y, tx: cx + 0.5, ty: cy + 0.5, t: 0 };
+  e.trail = [];
+  addText(e.x + e.ox, e.y + e.oy - 0.5, 'BOING!', false, '#9fe8ff', true);
 }
 function knockBack(e, n) {
   // go back n squares along the squares it already walked (never through walls)
@@ -878,7 +892,7 @@ function rulesHtml() {
     <li>🧱 <b>Walls</b> change their path. If there is <b>any</b> open way, they take it, even a long one. Long path = more time in your traps.</li>
     <li>💥 If you close <b>every</b> way, they <b>bash through</b> your walls instead. The path line turns red where they will smash.</li>
     <li>🪨 <b>Rocks</b> are part of the map. Nothing gets through them, and they never break.</li>
-    <li>🔺 <b>Spikes</b> stab, ⚫ <b>Tar</b> slows, 🔥 <b>Fire</b> burns (double on tar!). 🌀 <b>Bounce</b> and 🎯 <b>Darts</b> go on the <b>side</b> of a wall or rock (tap near the side you want): Bounce knocks a monster back 2 squares, Darts shoot straight out up to 2 squares.</li>
+    <li>🔺 <b>Spikes</b> stab, ⚫ <b>Tar</b> slows, 🔥 <b>Fire</b> burns (double on tar!). 🌀 <b>Bounce</b> and 🎯 <b>Darts</b> go on the <b>side</b> of a wall or rock (tap near the side you want): Bounce knocks a monster 2 squares straight out (into a trap-filled break room?), Darts shoot straight out up to 2 squares.</li>
     <li>⬆️ <b>Upgrade</b> a trap to Mk II and Mk III: more damage, faster reset. The blue ring on a trap shows its reset time.</li>
     <li>👊 Tap or click a monster during a wave to <b>bonk</b> it.</li>
     <li><span class="crit">123!</span> Big orange numbers are <b>critical hits</b>: double damage.</li>
@@ -1005,7 +1019,7 @@ function coachEvent(ev, d = {}) {
     if (!settings.tips.guideDone && S.wave === 1 && settings.guide) { show('drops'); return; }
     const tips = [];
     if (d.unlocked.includes('fire')) tips.push(`🔥 <b>New trap: Fire!</b> It sets monsters on fire for a few seconds. Put it <b>right after tar</b> on the path: tar-soaked monsters burn <b>double</b>!`);
-    if (d.unlocked.includes('bounce')) tips.push(`🌀 <b>New trap: Bounce!</b> Tap the <b>side of a wall or rock</b> that faces the path. It knocks a monster <b>back 2 squares</b>, so it walks over your traps again. The blue ring shows when it is ready.`);
+    if (d.unlocked.includes('bounce')) tips.push(`🌀 <b>New trap: Bounce!</b> Tap the <b>side of a wall or rock</b> that faces the path. It knocks a monster <b>2 squares straight out</b> from the wall. Try aiming it into a side pocket full of traps, a <b>break room</b>, then they have to walk back out! The blue ring shows when it is ready.`);
     if (d.unlocked.includes('darts')) tips.push(`🎯 <b>New trap: Darts!</b> Put it <b>on the side of a wall or rock</b> facing the path. It shoots darts straight out at monsters up to 2 squares away.`);
     if (d.next === 2 && !settings.tips.upgradeTip) { settings.tips.upgradeTip = 1; saveSettings(); tips.push(`⬆️ <b>Upgrade</b> any trap: pick ⬆️ and tap the trap. Mk II and Mk III hit harder and reset faster.`); }
     if (gatesFor(d.next).length > gatesFor(d.next - 1).length) tips.push(`⚠️ Next wave, monsters come from <b>${gatesFor(d.next).length} gates</b>. Tip: steer them all into one long <b>path of doom</b>!`);

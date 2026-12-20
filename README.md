@@ -11,7 +11,7 @@ No sign-in and no database: progress saves only in the browser (`omegatraps-save
   In build mode a dotted line shows each path, with its step count, and turns red with 💥 where they will bash.
 - **Rocks** (0.2): fixed rock lines on the map (`ROCKS` in game.js). Never break, can't be removed; side traps can go on them.
 - **Floor traps**: Spikes (stab everything on the square), Tar (slow), Fire (wave 2; burn over time, double on tar-soaked monsters).
-- **Side traps** (0.2): go on one SIDE of a wall or rock (tap near that side) and work straight out from it. Bounce (wave 3) knocks a monster in front back 2 squares along the way it came (Boulderback 1, boss never), Darts (wave 4) shoot monsters up to 2 squares out. Data: `side[cell*4+dir]`.
+- **Side traps** (0.2): go on one SIDE of a wall or rock (tap near that side) and work straight out from it. Bounce (wave 3) knocks a monster in front 2 squares straight out from that side, stopping at walls (Boulderback 1, boss never), so players can build "break rooms" (recyclers), Darts (wave 4) shoot monsters up to 2 squares out. Data: `side[cell*4+dir]`.
 - **Upgrade** (0.2): Mk II and Mk III for any trap: +50% damage and -25% reset time per level (tar slows more). Cost = trap cost x1, then x2. Blue ring = reset timer.
 - **Bonk**: tap or click a monster during a wave to hit it.
 - **Damage numbers** float up; **critical hits** (double damage) use the big Bangers font in yellow-orange with "CRIT".
