@@ -77,8 +77,8 @@ button.small { padding: 4px 8px; font-size: 13px; }
   .pill { font-size: 15px; padding: 3px 9px; }
 }
 
-#upPanel { position: absolute; z-index: 7; width: 230px; background: #fffaf0; color: #2a2418; border: 3px solid #d9822b; border-radius: 12px; padding: 8px; box-shadow: 0 6px 16px rgba(0,0,0,.45); display: flex; flex-direction: column; gap: 6px; }
-#upPanel .upHead { display: flex; gap: 6px; align-items: center; font-size: 15px; }
+#upPanel { position: absolute; z-index: 7; width: 260px; background: #fffaf0; color: #2a2418; border: 3px solid #d9822b; border-radius: 12px; padding: 8px; box-shadow: 0 6px 16px rgba(0,0,0,.45); display: flex; flex-direction: column; gap: 6px; }
+#upPanel .upHead { display: flex; gap: 6px; align-items: center; font-size: 14px; white-space: nowrap; }
 #upPanel .upHead #upX { margin-left: auto; color: #6d6450; }
 #upPanel .rar { font-weight: bold; text-shadow: 0 0 1px #000; }
 #upPanel .upStat { font-size: 12px; color: #6d6450; }
@@ -111,3 +111,7 @@ button.small { padding: 4px 8px; font-size: 13px; }
 .heroPick .big { font-size: 40px; }
 .heroPick small { font-weight: normal; color: #6d6450; }
 @media (max-height: 560px) { #heroBar { bottom: 4px; padding: 3px 6px; } .spell { min-width: 64px; } .spell span:not(.ic) { font-size: 10px; } }
+
+.upTable { width: 100%; border-collapse: collapse; font-size: 12px; }
+.upTable td { padding: 1px 2px; border-bottom: 1px solid #eadfc8; }
+.upTable td:last-child { text-align: right; font-weight: bold; }

@@ -101,7 +101,7 @@ function freshState0() {
     weapons: { club: { l: 0, r: 0 } }, weapon: 'club', swings: [],
     fcd: new Float32Array(N * 4), fcdMax: new Float32Array(N * 4), fanim: new Float32Array(N * 4),
     cd: new Float32Array(N), cdMax: new Float32Array(N), anim: new Float32Array(N),
-    flow: new Float32Array(N), enemies: [], shots: [], zaps: [], clouds: [], texts: [], drops: [], queue: [], spawnT: 0,
+    flow: new Float32Array(N), enemies: [], shots: [], zaps: [], clouds: [], stats: {}, texts: [], drops: [], queue: [], spawnT: 0,
     waveGates: [], kills: 0, endless: false, bonkCd: 0, shake: 0, t: 0, spent: {},
   };
 }
@@ -116,7 +116,7 @@ function saveGame() {
   if (!S || S.phase !== 'build') return;
   const o = { v: 1, rw: 1, wave: S.wave, hp: S.hp, mats: S.mats, endless: S.endless,
     wall: Array.from(S.wall, v => v > 0 ? 1 : 0), floor: S.floor, side: S.side, lvl: Array.from(S.lvl), slvl: Array.from(S.slvl), rar: Array.from(S.rar), srar: Array.from(S.srar),
-    free: Array.from(S.free), sfree: Array.from(S.sfree), iron: S.iron, crys: S.crys, store: S.store, weapons: S.weapons, weapon: S.weapon, best: settings.best || 0 };
+    free: Array.from(S.free), sfree: Array.from(S.sfree), iron: S.iron, crys: S.crys, store: S.store, weapons: S.weapons, weapon: S.weapon, stats: S.stats, best: settings.best || 0 };
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(o)); } catch (e) {}
 }
 function loadGame() {
@@ -125,7 +125,7 @@ function loadGame() {
   S = freshState();
   S.wave = o.wave; S.hp = o.hp; S.mats = o.mats; S.endless = !!o.endless;
   S.iron = o.iron || 0; S.crys = o.crys || 0; S.store = o.store || { wall: 0 };
-  S.weapons = o.weapons || { club: { l: 0, r: 0 } }; S.weapon = o.weapon || 'club';
+  S.stats = o.stats || {}; S.weapons = o.weapons || { club: { l: 0, r: 0 } }; S.weapon = o.weapon || 'club';
   for (let i = 0; i < N; i++) {
     S.wall[i] = o.wall[i] ? WALL_HP : 0; S.floor[i] = o.floor[i] || '';
     S.lvl[i] = o.lvl ? o.lvl[i] : 0; S.rar[i] = o.rar ? o.rar[i] : 0; S.free[i] = o.free ? o.free[i] : 0;
@@ -252,8 +252,12 @@ function hurt(e, amt, opt = {}) {
   e.hp -= amt; e.flash = 0.1;
   addText(e.x + e.ox, e.y + e.oy - KINDS[e.k].r - 0.1, String(amt), crit, opt.color);
   if (crit) S.shake = Math.max(S.shake, 0.12);
-  if (e.hp <= 0) kill(e);
+  const st = opt.src !== undefined ? statOf(opt.src) : null;
+  if (st) { st.hits++; st.dmg += amt; if (crit) st.crits++; }
+  if (e.hp <= 0) { kill(e); if (st) st.kills++; }
 }
+// per-trap stats, keyed 'c<cell>' for floor traps and 'f<face>' for wall-side traps
+function statOf(key) { return S.stats[key] || (S.stats[key] = { hits: 0, dmg: 0, kills: 0, crits: 0 }); }
 function addText(x, y, txt, crit, color, small) {
   S.texts.push({ x: x + rnd(-0.15, 0.15), y, txt, crit, color: color || '#ffffff', t: 0, life: crit ? 1.15 : 0.8, small, rot: crit ? rnd(-0.18, 0.18) : 0 });
   if (S.texts.length > 90) S.texts.shift();
@@ -300,15 +304,15 @@ function update(dt) {
     }
     if (here >= 0 && !solid(here)) {
       const f = S.floor[here], l = S.lvl[here], r = S.rar[here], pw = dmgMul(l) * rarMul(r);
-      if (f === 'tar') { e.slow = 1.0; e.slowF = TAR_SLOW[l] * (1 - 0.06 * r); }
-      if (f === 'fire') { if (e.burn <= 0) e.burnT = 0.15; e.burn = FIRE.time; e.burnM = Math.max(e.burnM || 1, pw); }
+      if (f === 'tar') { if (e.slow <= 0) statOf('c' + here).slowed = (statOf('c' + here).slowed || 0) + 1; e.slow = 1.0; e.slowF = TAR_SLOW[l] * (1 - 0.06 * r); }
+      if (f === 'fire') { if (e.burn <= 0) e.burnT = 0.15; e.burn = FIRE.time; e.burnM = Math.max(e.burnM || 1, pw); e.burnSrc = 'c' + here; }
       if (f === 'gas' && S.cd[here] <= 0) {
         S.cd[here] = GAS.cd * cdMul(l); S.cdMax[here] = S.cd[here]; S.anim[here] = 0.4;
-        S.clouds.push({ x: cx + 0.5, y: cy + 0.5, t: 0, tick: 0, m: pw });
+        S.clouds.push({ x: cx + 0.5, y: cy + 0.5, t: 0, tick: 0, m: pw, src: 'c' + here });
       }
       if (f === 'spikes' && S.cd[here] <= 0) {
         S.cd[here] = SPIKE.cd * cdMul(l); S.cdMax[here] = S.cd[here]; S.anim[here] = 0.35;
-        for (const o of S.enemies) if (!o.dead && !o.kb && Math.floor(o.x) === cx && Math.floor(o.y) === cy) hurt(o, SPIKE.dmg * pw, { color: '#ffffff' });
+        for (const o of S.enemies) if (!o.dead && !o.kb && Math.floor(o.x) === cx && Math.floor(o.y) === cy) hurt(o, SPIKE.dmg * pw, { color: '#ffffff', src: 'c' + here });
       }
     }
     if (e.dead) continue;
@@ -317,7 +321,7 @@ function update(dt) {
       if (e.burnT <= 0) {
         e.burnT += FIRE.tick;
         const tarred = e.slow > 0;
-        hurt(e, FIRE.dmg * (e.burnM || 1) * (tarred ? 2 : 1), { color: tarred ? '#ff5a1f' : '#ffb347', critChance: 0.08 });
+        hurt(e, FIRE.dmg * (e.burnM || 1) * (tarred ? 2 : 1), { color: tarred ? '#ff5a1f' : '#ffb347', critChance: 0.08, src: e.burnSrc });
         if (tarred && !settings.tips.combo) { settings.tips.combo = 1; saveSettings(); toast('🔥⚫ <b>Combo!</b> Tar-soaked monsters burn double!', 3.5); }
       }
       if (e.dead) continue;
@@ -377,13 +381,13 @@ function update(dt) {
         if (!nb) break; hit.push(nb); pts.push([nb.x + nb.ox, nb.y + nb.oy]); cur = nb;
       }
       S.zaps.push({ pts, t: 0 });
-      for (const o of hit) { hurt(o, ZAP.dmg * pw, { color: '#c9f2ff' }); o.slow = Math.max(o.slow, 0.3); o.slowF = Math.min(o.slowF || 1, 0.3); }
+      for (const o of hit) { hurt(o, ZAP.dmg * pw, { color: '#c9f2ff', src: 'f' + f }); o.slow = Math.max(o.slow, 0.3); o.slowF = Math.min(o.slowF || 1, 0.3); }
       if (hit.length > 1 && !settings.tips.chain) { settings.tips.chain = 1; saveSettings(); toast(`⚡ <b>Chain zap!</b> The spark jumped to ${hit.length} monsters. Bunch them up in a break room!`, 3.5); }
     } else if (m === 'darts') {
-      S.shots.push({ x: wx + dx * 0.5, y: wy + dy * 0.5, e: best, a: Math.atan2(dy, dx), m: pw });
+      S.shots.push({ x: wx + dx * 0.5, y: wy + dy * 0.5, e: best, a: Math.atan2(dy, dx), m: pw, src: 'f' + f });
     } else {
       knockAway(best, dx, dy, (best.k === 'boulder' ? 1 : BOUNCE.push) + (r >= 3 ? 1 : 0));
-      hurt(best, BOUNCE.dmg * pw, { color: '#9fe8ff' });
+      hurt(best, BOUNCE.dmg * pw, { color: '#9fe8ff', src: 'f' + f }); statOf('f' + f).bounces = (statOf('f' + f).bounces || 0) + 1;
       if (!settings.tips.bounced) { settings.tips.bounced = 1; saveSettings(); toast('🌀 <b>Boing!</b> Knocked 2 squares away from the wall. Now it has to walk back over your traps!', 3.5); }
     }
   }
@@ -401,13 +405,13 @@ function update(dt) {
       c.t = 99; S.shake = Math.max(S.shake, 0.35);
       for (let k = 0; k < 18; k++) puffs.push({ x: c.x, y: c.y, vx: rnd(-4, 4), vy: rnd(-4, 3), t: 0, col: k % 2 ? '#ff8a1a' : '#ffe15a' });
       addText(c.x, c.y - 0.6, 'BOOM!', false, '#ffb347');
-      for (const e of S.enemies) if (!e.dead && Math.hypot(e.x - c.x, e.y - c.y) < BOOM.r) hurt(e, BOOM.dmg * (c.m || 1), { color: '#ffb347', critChance: 0.25 });
+      for (const e of S.enemies) if (!e.dead && Math.hypot(e.x - c.x, e.y - c.y) < BOOM.r) hurt(e, BOOM.dmg * (c.m || 1), { color: '#ffb347', critChance: 0.25, src: c.src });
       if (!settings.tips.boom) { settings.tips.boom = 1; saveSettings(); toast('☁️🔥 <b>BOOM!</b> Gas next to fire explodes!', 3.5); }
       continue;
     }
     if (c.tick <= 0) {
       c.tick += GAS.tick;
-      for (const e of S.enemies) if (!e.dead && !e.kb && Math.hypot(e.x - c.x, e.y - c.y) < GAS.r) hurt(e, GAS.dmg * (c.m || 1), { color: '#b6ff6a', critChance: 0.06 });
+      for (const e of S.enemies) if (!e.dead && !e.kb && Math.hypot(e.x - c.x, e.y - c.y) < GAS.r) hurt(e, GAS.dmg * (c.m || 1), { color: '#b6ff6a', critChance: 0.06, src: c.src });
     }
   }
   S.clouds = S.clouds.filter(c => c.t < GAS.time);
@@ -415,7 +419,7 @@ function update(dt) {
     if (s.e.dead) { s.done = true; continue; }
     const dx = s.e.x + s.e.ox - s.x, dy = s.e.y + s.e.oy - s.y, d = Math.hypot(dx, dy), sp = (s.sling ? 22 : 10) * dt;
     s.a = Math.atan2(dy, dx);
-    if (d <= sp + 0.1) { s.done = true; if (s.sling) hurt(s.e, s.dmg * s.m, { critChance: s.crit, color: '#bfe3ff' }); else hurt(s.e, DART.dmg * (s.m || 1), { color: '#e8f4ff' }); }
+    if (d <= sp + 0.1) { s.done = true; if (s.sling) hurt(s.e, s.dmg * s.m, { critChance: s.crit, color: '#bfe3ff' }); else hurt(s.e, DART.dmg * (s.m || 1), { color: '#e8f4ff', src: s.src }); }
     else { s.x += dx / d * sp; s.y += dy / d * sp; }
   }
   S.shots = S.shots.filter(s => !s.done);
@@ -488,7 +492,7 @@ function matsTarget() { return { x: 0.3, y: -0.6 }; }
 function unlocked(t) { return CFG.allTraps || S.wave + 1 >= TOOLS[t].unlock || settings.allUnlocked; }
 function enemyOn(x, y) { return S.enemies.some(e => (Math.floor(e.x) === x && Math.floor(e.y) === y) || (e.tx === x && e.ty === y)); }
 const invested = (t, l) => TOOLS[t].cost * (1 + l * (l + 1) / 2);
-function clearSides(i) { for (let d = 0; d < 4; d++) { S.side[i * 4 + d] = ''; S.slvl[i * 4 + d] = 0; } }
+function clearSides(i) { for (let d = 0; d < 4; d++) { S.side[i * 4 + d] = ''; S.slvl[i * 4 + d] = 0; delete S.stats['f' + (i * 4 + d)]; } }
 function openSide(i, d) { const x = i % COLS + DIRS[d][0], y = ((i / COLS) | 0) + DIRS[d][1]; return inB(x, y) && !solid(idx(x, y)) && !isKeep(x, y); }
 // Which side of a wall square did the player mean? The open side closest to where they tapped.
 // want: 'free' = an empty side, 'trap' = a side that has a trap.
@@ -565,13 +569,13 @@ function place(t, x, y, quiet, u, v) {
     const tr = trapAt(i);
     // free items from Keep storage go back to storage (their upgrades are refunded in stone)
     const giveBack = (t, l, free) => { if (free) { S.store[t] = (S.store[t] || 0) + 1; return invested(t, l) - TOOLS[t].cost; } return invested(t, l); };
-    if (tr && tr.f >= 0) { back += giveBack(tr.t, tr.l, tr.free); S.side[tr.f] = ''; S.slvl[tr.f] = 0; S.srar[tr.f] = 0; S.sfree[tr.f] = 0; }
+    if (tr && tr.f >= 0) { back += giveBack(tr.t, tr.l, tr.free); S.side[tr.f] = ''; S.slvl[tr.f] = 0; S.srar[tr.f] = 0; S.sfree[tr.f] = 0; delete S.stats['f' + tr.f]; }
     else if (S.wall[i] > 0) {
       back += giveBack('wall', 0, S.free[i]);
       for (let d = 0; d < 4; d++) { const f = i * 4 + d; if (S.side[f]) back += giveBack(S.side[f], S.slvl[f], S.sfree[f]); S.srar[f] = 0; S.sfree[f] = 0; }
       clearSides(i); S.wall[i] = 0; S.free[i] = 0; flowDirty = true;
     }
-    else if (S.floor[i]) { back += giveBack(S.floor[i], S.lvl[i], S.free[i]); S.floor[i] = ''; S.lvl[i] = 0; S.rar[i] = 0; S.free[i] = 0; }
+    else if (S.floor[i]) { back += giveBack(S.floor[i], S.lvl[i], S.free[i]); S.floor[i] = ''; S.lvl[i] = 0; S.rar[i] = 0; S.free[i] = 0; delete S.stats['c' + i]; }
     back = Math.floor(back * rate); S.mats += back;
     addText(x + 0.5, y + 0.3, `+${back} 🪨`, false, '#9dff7a', true);
   } else if (t === 'upgrade') {
@@ -1018,7 +1022,7 @@ cv.addEventListener('pointerdown', ev => {
   if (heroView) { heroTap(fx, fy); return; }
   if (ev.button === 2) { place('sell', x, y); return; }
   if (tryBonk(fx, fy)) return;
-  if (tool === 'upgrade') { openUp(x, y); return; }
+  if (tool === 'upgrade' || (tool !== 'sell' && shouldInspect(x, y))) { openUp(x, y); return; }
   closeUp();
   cv.setPointerCapture(ev.pointerId);
   dragging = true; lastCell = x + ',' + y;
@@ -1075,6 +1079,15 @@ function openUp(x, y) {
   upAt = { x, y, aim: aim.slice() };
   renderUp();
 }
+// tapping a square that already has a trap shows its stats (instead of "square is taken")
+function shouldInspect(x, y) {
+  if (!inB(x, y)) return false;
+  const i = idx(x, y);
+  if (S.floor[i]) return true;
+  if (!solid(i)) return false;
+  if (TOOLS[tool].mount) { const d = pickSide(i, aim[0], aim[1], 'any'); return d >= 0 && !!S.side[i * 4 + d]; }
+  return tool !== 'wall' && !!trapAt(i);
+}
 function closeUp() { upAt = null; $('upPanel').classList.add('hidden'); }
 function renderUp() {
   if (!upAt) return;
@@ -1084,10 +1097,23 @@ function renderUp() {
   const R1 = RARITY[tr.r], R2 = RARITY[tr.r + 1];
   const mkWhy = tr.l >= MAX_LVL ? 'Max level' : S.mats < upCost(tr.t, tr.l) ? `Need ${upCost(tr.t, tr.l)} 🪨` : '';
   const rWhy = canRarity(tr);
-  const pw = (dmgMul(tr.l) * rarMul(tr.r)).toFixed(1);
+  const pw = dmgMul(tr.l) * rarMul(tr.r);
+  const base = { spikes: [SPIKE.dmg, SPIKE.cd, 15], fire: [FIRE.dmg, null, 8], gas: [GAS.dmg, GAS.cd, 6], darts: [DART.dmg, DART.cd, 15], zapper: [ZAP.dmg, ZAP.cd, 15], bounce: [BOUNCE.dmg, BOUNCE.cd, 15], tar: [0, null, 0] }[tr.t];
+  const st = S.stats[tr.f >= 0 ? 'f' + tr.f : 'c' + i] || { hits: 0, dmg: 0, kills: 0, crits: 0 };
+  const lines = [];
+  if (tr.t === 'tar') lines.push(['Slows to', `${Math.round(TAR_SLOW[tr.l] * (1 - 0.06 * tr.r) * 100)}% speed`], ['Monsters slowed', st.slowed || 0]);
+  else {
+    lines.push(['Damage per hit', tr.t === 'fire' ? `${(base[0] * pw).toFixed(1)} every 0.5s for 3s (x2 on tar)` : tr.t === 'gas' ? `${(base[0] * pw).toFixed(1)} every 0.5s in the cloud · BOOM ${Math.round(BOOM.dmg * pw)}` : (base[0] * pw).toFixed(1)]);
+    if (base[1]) lines.push(['Reset time', `${(base[1] * cdMul(tr.l)).toFixed(1)}s`]);
+    lines.push(['Crit chance', `${base[2]}% (x2 damage)`]);
+    if (tr.t === 'bounce') lines.push(['Push', `${BOUNCE.push + (tr.r >= 3 ? 1 : 0)} squares`], ['Bounces', st.bounces || 0]);
+    if (tr.t === 'darts') lines.push(['Range', '2.5 squares']);
+    if (tr.t === 'zapper') lines.push(['Jumps to', '3 more monsters']);
+    lines.push(['Hits', st.hits], ['Total damage', Math.round(st.dmg)], ['Kills', st.kills], ['Crits', st.crits]);
+  }
   const p = $('upPanel');
   p.innerHTML = `<div class="upHead"><b>${TOOLS[tr.t].icon} ${TOOLS[tr.t].name}</b> <span>Mk ${['I', 'II', 'III'][tr.l]}</span> <span class="rar" style="color:${R1.col}">${R1.name}</span><button id="upX" class="small ghost">✖</button></div>
-    <div class="upStat">Power x${pw} · reset ${Math.round(cdMul(tr.l) * 100)}%</div>
+    <table class="upTable">${lines.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>
     <button id="upMk" ${mkWhy ? 'disabled' : ''}>⬆ ${tr.l >= MAX_LVL ? 'Mk III (max)' : `Mk ${tr.l === 0 ? 'II' : 'III'}: ${upCost(tr.t, tr.l)} 🪨`}<small>${mkWhy && tr.l < MAX_LVL ? mkWhy : '+50% damage, faster reset'}</small></button>
     <button id="upRar" ${rWhy ? 'disabled' : ''} style="${R2 ? `border-left:6px solid ${R2.col}` : ''}">★ ${R2 ? `${R2.name}: ${rarCostText(RAR_COST[tr.r])}` : 'Mythic (max)'}<small>${R2 ? (rWhy ? rWhy + ' (from tougher monsters)' : '+30% damage') : ''}</small></button>`;
   p.classList.remove('hidden');
@@ -1098,6 +1124,7 @@ function renderUp() {
   top = Math.max(4, Math.min(top, sr.height - p.offsetHeight - 4));
   p.style.left = Math.max(4, left) + 'px'; p.style.top = top + 'px';
   $('upX').onclick = closeUp;
+  upAt.shownAt = S.t;
   $('upMk').onclick = () => { aim = upAt.aim; place('upgrade', upAt.x, upAt.y); renderUp(); };
   $('upRar').onclick = () => { aim = upAt.aim; rarityUp(trapAt(idx(upAt.x, upAt.y))); renderUp(); };
 }
@@ -1507,6 +1534,7 @@ function frame(now) {
   if (!paused && S && S.phase !== 'over') { for (let k = 0; k < settings.speed; k++) update(dt); }
   else if (S && S.phase === 'over') { S.t += dt; for (const t of S.texts) t.t += dt; }
   if (S) draw();
+  if (upAt && S && S.t - (upAt.shownAt || 0) > 0.7 && !$('upPanel').matches(':hover')) renderUp(); // live stats
   requestAnimationFrame(frame);
 }
 $('btnStart').onclick = startWave;

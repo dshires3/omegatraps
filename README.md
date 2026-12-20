@@ -4,7 +4,7 @@ Private. A top-down trap defense game for OmegaQuests (original game, art drawn 
 `web/` deploys to the Cloudflare Worker `omegatraps` on every push to `main` (once the repo is connected in Cloudflare).
 No sign-in and no database: progress saves only in the browser (`omegatraps-save-v1`, settings in `omegatraps-settings-v1`).
 
-## Phase 0 preview (build 0.7)
+## Phase 0 preview (build 0.8)
 - **Map**: 23 x 15 grid, the **Keep** in the middle, gates on all four sides. The next wave's gates flash red.
 - **Walls** change the path. Monsters follow the cheapest way to the Keep; a wall costs 1000 steps to go through,
   so if ANY open way exists they take it, however long. If every way is closed, they walk up to a wall and **bash** it down.
@@ -20,7 +20,7 @@ No sign-in and no database: progress saves only in the browser (`omegatraps-save
 - **Damage numbers** float up; **critical hits** (double damage) use the big Bangers font in yellow-orange with "CRIT".
 - **Loot** (0.5): stone from everyone (walls, traps, Mk levels); iron (Scuttlers 35%, Boulderbacks) and crystals (Boulderbacks 35%, boss) for **rarity** upgrades Common > Uncommon > Rare > Epic > Legendary > Mythic (+30% damage each; Epic+ Bounce pushes 3). Wave bonus in stone. Tables: `DROPS`, `RAR_COST`.
 - **Keep storage** (0.5): free starting items each new game (`STORAGE`: 12 walls, 2 spikes, 2 tar, 1 bounce). Removing a free item puts it back in storage.
-- **Upgrade tool** opens a panel beside the trap with the Mk and rarity buttons.
+- **Trap panel** (0.8): tapping any existing trap (or using the Upgrade tool) opens a panel with its stats (damage per hit, reset, crit chance, hits, total damage, kills, crits; tar: slowed count; bounce: bounces) and the Mk and rarity buttons. Stats live in `S.stats` (saved).
 - School-version idea (D): rarity paid with class coins or food truck topic gems.
 - **Monsters**: Mudling, Scuttler (fast, wave 3), Boulderback (tough, smashes walls, wave 5), Rockjaw boss (wave 10).
 - **Waves**: 10 in the preview (gates: W only for waves 1-5, W+E 6-8, +N 9, all four on 10), then endless mode. `allTraps: true` in config.js opens every trap from wave 1 (preview).
