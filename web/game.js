@@ -7,7 +7,8 @@ const CFG = window.TD_CONFIG || { name: 'OmegaTraps', build: '0.2' };
 const COLS = 23, ROWS = 15, BX = 11, BY = 7;      // Keep is the 3x3 around (BX,BY)
 const SAVE_KEY = 'omegatraps-save-v1', SET_KEY = 'omegatraps-settings-v1';
 const WALL_HP = 60, BASH_PATH_COST = 1000, KEEP_HP = 20, START_MATS = 140, FINAL_WAVE = 10, MAX_LVL = 2;
-// Rocks are part of the map: monsters can never go through them, and you can't remove them.
+// Starting walls (0.6, D: build on them): these squares start each game with free walls already built.
+// They work like any wall: traps on their sides, remove one and it goes into Keep storage to rebuild elsewhere.
 // Wall-side traps (Bounce, Darts) go on one side of a wall or rock and work in front of that side.
 const ROCKS = [
   [8, 3], [9, 3], [10, 3], [11, 3], [12, 3], [13, 3], [14, 3],
@@ -63,8 +64,17 @@ const DROPS = {
 };
 // Keep storage: free walls and traps to get started (each new game).
 const STORAGE = { wall: 12, spikes: 2, tar: 2, bounce: 1 };
+// Armory: what a tap/click does during a wave. Each weapon has Mk levels (stone) and rarity (iron, crystals) like traps.
+const WEAPONS = {
+  club:  { name: 'Club',         icon: '🏏', dmg: 5,  cd: 0.25, crit: 0.2,  cost: null, tip: 'Simple and steady.' },
+  sword: { name: 'Sword',        icon: '🗡️', dmg: 6,  cd: 0.3,  crit: 0.3,  cost: { stone: 40, iron: 3 }, tip: 'Cleave: also hits monsters right next to the one you tap. 30% crits.' },
+  mace:  { name: 'Mace',         icon: '🔨', dmg: 11, cd: 0.55, crit: 0.15, cost: { stone: 60, iron: 4 }, tip: 'Slow but heavy. Stuns the monster for a moment (even the boss).' },
+  sling: { name: 'Bow',          icon: '🏹', dmg: 3,  cd: 0.12, crit: 0.2,  cost: { stone: 45, iron: 2 }, tip: 'Super fast arrows from your Keep. Great for clicking fast.' },
+  staff: { name: 'Wizard Staff', icon: '🪄', dmg: 5,  cd: 0.7,  crit: 0.15, cost: { stone: 70, iron: 3, crystal: 1 }, tip: 'Tap anywhere: a fireball blasts every monster in a small circle.' },
+};
+const WEAPON_ORDER = ['club', 'sword', 'mace', 'sling', 'staff'];
 const upCost = (t, l) => TOOLS[t].cost * (l + 1);                // to go from level l to l+1
-const ROCK = new Uint8Array(COLS * ROWS); for (const [x, y] of ROCKS) ROCK[y * COLS + x] = 1;
+const ROCK = new Uint8Array(COLS * ROWS); // unbreakable rocks: none right now (ROCKS are starting walls instead)
 const solid = i => ROCK[i] || S.wall[i] > 0;
 const DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]];  // sides of a square: right, down, left, up (face id = cell * 4 + side)
 const N = COLS * ROWS;
@@ -78,11 +88,17 @@ const rnd = (a, b) => a + Math.random() * (b - a);
 // ---------- state ----------
 let S, settings;
 function freshState() {
+  const st = freshState0();
+  for (const [x, y] of ROCKS) { const i = y * COLS + x; st.wall[i] = WALL_HP; st.free[i] = 1; }
+  return st;
+}
+function freshState0() {
   return {
     wave: 0, hp: KEEP_HP, mats: START_MATS, phase: 'build',
     wall: new Float32Array(N), floor: new Array(N).fill(''), side: new Array(N * 4).fill(''), lvl: new Uint8Array(N), slvl: new Uint8Array(N * 4),
     rar: new Uint8Array(N), srar: new Uint8Array(N * 4), free: new Uint8Array(N), sfree: new Uint8Array(N * 4),
     iron: 0, crys: 0, store: Object.assign({}, STORAGE),
+    weapons: { club: { l: 0, r: 0 } }, weapon: 'club', swings: [],
     fcd: new Float32Array(N * 4), fcdMax: new Float32Array(N * 4), fanim: new Float32Array(N * 4),
     cd: new Float32Array(N), cdMax: new Float32Array(N), anim: new Float32Array(N),
     flow: new Float32Array(N), enemies: [], shots: [], zaps: [], clouds: [], texts: [], drops: [], queue: [], spawnT: 0,
@@ -98,9 +114,9 @@ function loadSettings() {
 function saveSettings() { try { localStorage.setItem(SET_KEY, JSON.stringify(settings)); } catch (e) {} }
 function saveGame() {
   if (!S || S.phase !== 'build') return;
-  const o = { v: 1, wave: S.wave, hp: S.hp, mats: S.mats, endless: S.endless,
+  const o = { v: 1, rw: 1, wave: S.wave, hp: S.hp, mats: S.mats, endless: S.endless,
     wall: Array.from(S.wall, v => v > 0 ? 1 : 0), floor: S.floor, side: S.side, lvl: Array.from(S.lvl), slvl: Array.from(S.slvl), rar: Array.from(S.rar), srar: Array.from(S.srar),
-    free: Array.from(S.free), sfree: Array.from(S.sfree), iron: S.iron, crys: S.crys, store: S.store, best: settings.best || 0 };
+    free: Array.from(S.free), sfree: Array.from(S.sfree), iron: S.iron, crys: S.crys, store: S.store, weapons: S.weapons, weapon: S.weapon, best: settings.best || 0 };
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(o)); } catch (e) {}
 }
 function loadGame() {
@@ -109,12 +125,13 @@ function loadGame() {
   S = freshState();
   S.wave = o.wave; S.hp = o.hp; S.mats = o.mats; S.endless = !!o.endless;
   S.iron = o.iron || 0; S.crys = o.crys || 0; S.store = o.store || { wall: 0 };
+  S.weapons = o.weapons || { club: { l: 0, r: 0 } }; S.weapon = o.weapon || 'club';
   for (let i = 0; i < N; i++) {
-    if (ROCK[i]) continue; // build 0.1 saves had no rocks: anything under a rock is dropped
     S.wall[i] = o.wall[i] ? WALL_HP : 0; S.floor[i] = o.floor[i] || '';
     S.lvl[i] = o.lvl ? o.lvl[i] : 0; S.rar[i] = o.rar ? o.rar[i] : 0; S.free[i] = o.free ? o.free[i] : 0;
     for (let d = 0; d < 4; d++) if (o.side && o.side[i * 4 + d]) { S.side[i * 4 + d] = o.side[i * 4 + d]; S.slvl[i * 4 + d] = o.slvl[i * 4 + d] || 0; S.srar[i * 4 + d] = o.srar ? o.srar[i * 4 + d] : 0; S.sfree[i * 4 + d] = o.sfree ? o.sfree[i * 4 + d] : 0; }
   }
+  if (!o.rw) for (const [x, y] of ROCKS) { const i = y * COLS + x; if (!S.wall[i] && !S.floor[i]) { S.wall[i] = WALL_HP; S.free[i] = 1; } } // 0.5 saves: rocks become walls
   // (build 0.1 Arrow Walls on top of walls are refunded)
   if (o.arrow) S.mats += 30 * o.arrow.filter(Boolean).length;
   return true;
@@ -203,11 +220,12 @@ function spawn(s) {
   const g = GATES[s.gate], k = KINDS[s.k], hp = Math.round(k.hp * s.hpMul);
   S.enemies.push({ k: s.k, hp, max: hp, x: g.x + 0.5 + g.dx * 0.7, y: g.y + 0.5 + g.dy * 0.7, tx: g.x, ty: g.y, prev: [-g.dx, -g.dy],
     slow: 0, burn: 0, burnT: 0, flash: 0, ox: rnd(-0.12, 0.12), oy: rnd(-0.12, 0.12), bash: 0, face: [-g.dx, -g.dy], wob: rnd(0, 6), trail: [] });
-  if (!settings.tips['meet_' + s.k] && s.k !== 'mud') {
+  if (s.k === 'boss') toast(`👹 <b>Rockjaw!</b> Bounce can't move him. <b>Tap him</b> with your ${WEAPONS[S.weapon].icon} ${WEAPONS[S.weapon].name}!`, 5);
+  if (!settings.tips['meet_' + s.k] && s.k !== 'mud' && s.k !== 'boss') {
     settings.tips['meet_' + s.k] = 1; saveSettings();
     const msg = { scut: '💨 <b>Scuttlers</b> are fast but weak. Tar slows them down!',
       boulder: '🪨 <b>Boulderbacks</b> are tough and smash walls fast. Stack up traps!',
-      boss: '👹 <b>Rockjaw</b>, the boss! Lots of health. Bonk him and hold on!' }[s.k];
+      boss: '' }[s.k];
     if (msg) toast(msg, 4);
   }
 }
@@ -303,6 +321,7 @@ function update(dt) {
       }
       if (e.dead) continue;
     }
+    if (e.stun > 0) { e.stun -= dt; continue; }
     // movement
     const tc = idx(e.tx, e.ty), tx = e.tx + 0.5, ty = e.ty + 0.5;
     const dx = tx - e.x, dy = ty - e.y, dist = Math.hypot(dx, dy);
@@ -367,6 +386,8 @@ function update(dt) {
       if (!settings.tips.bounced) { settings.tips.bounced = 1; saveSettings(); toast('🌀 <b>Boing!</b> Knocked 2 squares away from the wall. Now it has to walk back over your traps!', 3.5); }
     }
   }
+  for (const w of S.swings) w.t += dt;
+  S.swings = S.swings.filter(w => w.t < 0.3);
   for (const z of S.zaps) z.t += dt;
   S.zaps = S.zaps.filter(z => z.t < 0.25);
   for (const c of S.clouds) {
@@ -391,9 +412,9 @@ function update(dt) {
   S.clouds = S.clouds.filter(c => c.t < GAS.time);
   for (const s of S.shots) {
     if (s.e.dead) { s.done = true; continue; }
-    const dx = s.e.x + s.e.ox - s.x, dy = s.e.y + s.e.oy - s.y, d = Math.hypot(dx, dy), sp = 10 * dt;
+    const dx = s.e.x + s.e.ox - s.x, dy = s.e.y + s.e.oy - s.y, d = Math.hypot(dx, dy), sp = (s.sling ? 22 : 10) * dt;
     s.a = Math.atan2(dy, dx);
-    if (d <= sp + 0.1) { s.done = true; hurt(s.e, DART.dmg * (s.m || 1), { color: '#e8f4ff' }); }
+    if (d <= sp + 0.1) { s.done = true; if (s.sling) hurt(s.e, s.dmg * s.m, { critChance: s.crit, color: '#bfe3ff' }); else hurt(s.e, DART.dmg * (s.m || 1), { color: '#e8f4ff' }); }
     else { s.x += dx / d * sp; s.y += dy / d * sp; }
   }
   S.shots = S.shots.filter(s => !s.done);
@@ -873,6 +894,23 @@ function draw() {
     }
     ctx.stroke();
   }
+  for (const w of S.swings) {
+    const p = w.t / 0.3;
+    ctx.save(); ctx.translate(w.x * cs, w.y * cs);
+    if (w.w === 'staff') {
+      ctx.globalAlpha = 1 - p; ctx.fillStyle = '#ff8a1a'; ctx.beginPath(); ctx.arc(0, 0, cs * 0.95 * Math.min(1, p * 2.5), 0, 7); ctx.fill();
+      ctx.fillStyle = '#ffe15a'; ctx.beginPath(); ctx.arc(0, 0, cs * 0.5 * Math.min(1, p * 2.5), 0, 7); ctx.fill();
+    } else if (w.w !== 'sling') {
+      // weapon swings down onto the monster
+      ctx.rotate(-1.1 + Math.min(1, p * 2.2) * 1.6);
+      ctx.globalAlpha = p > 0.7 ? 1 - (p - 0.7) / 0.3 : 1;
+      if (w.r) { ctx.shadowColor = RARITY[w.r].col; ctx.shadowBlur = 12; }
+      ctx.font = `${cs * (w.w === 'mace' ? 0.95 : 0.8)}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(WEAPONS[w.w].icon, cs * 0.25, -cs * 0.45);
+      if (p > 0.35 && p < 0.6) { ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, 0, cs * 0.6, -2.2, -0.6); ctx.stroke(); }
+    }
+    ctx.restore();
+  }
   for (const s of S.shots) {
     ctx.save(); ctx.translate(s.x * cs, s.y * cs); ctx.rotate(s.a);
     ctx.strokeStyle = '#3a2410'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(-cs * 0.25, 0); ctx.lineTo(cs * 0.1, 0); ctx.stroke();
@@ -924,18 +962,37 @@ function cellAt(ev) {
   const r = cv.getBoundingClientRect();
   return [Math.floor((ev.clientX - r.left) / cs), Math.floor((ev.clientY - r.top) / cs), (ev.clientX - r.left) / cs, (ev.clientY - r.top) / cs];
 }
+function weaponPower() { const w = S.weapons[S.weapon]; return dmgMul(w.l) * rarMul(w.r); }
 function tryBonk(fx, fy) {
   if (S.phase !== 'wave') return false;
+  const W = WEAPONS[S.weapon], wl = S.weapons[S.weapon];
   let best = null, bd = 0.6;
   for (const e of S.enemies) { const d = Math.hypot(e.x + e.ox - fx, e.y + e.oy - fy); if (d < bd + KINDS[e.k].r * 0.5) { bd = d; best = e; } }
-  if (!best) return false;
-  if (S.bonkCd <= 0) {
-    S.bonkCd = BONK.cd;
-    hurt(best, BONK.dmg, { critChance: 0.22, color: '#bfe3ff' });
-    puff(fx, fy, '#ffffff');
-    settings.tips.bonks = (settings.tips.bonks || 0) + 1;
-    coachEvent('bonk');
+  if (!best && S.weapon !== 'staff') return false;
+  if (S.weapon === 'staff' && !best) { // staff can blast empty ground only if a monster is near
+    if (!S.enemies.some(e => Math.hypot(e.x - fx, e.y - fy) < 1.3)) return false;
   }
+  if (S.bonkCd > 0) return true;
+  S.bonkCd = W.cd * cdMul(wl.l);
+  const dmg = W.dmg * weaponPower(), opt = { critChance: W.crit, color: '#bfe3ff' };
+  const tx = best ? best.x + best.ox : fx, ty = best ? best.y + best.oy : fy;
+  S.swings.push({ w: S.weapon, x: tx, y: ty, t: 0, r: wl.r });
+  if (S.weapon === 'staff') {
+    for (const e of S.enemies) if (!e.dead && Math.hypot(e.x + e.ox - tx, e.y + e.oy - ty) < 0.95) hurt(e, dmg, { critChance: W.crit, color: '#ffb347' });
+    for (let k = 0; k < 10; k++) puffs.push({ x: tx, y: ty, vx: rnd(-2.5, 2.5), vy: rnd(-2.5, 1.5), t: 0, col: k % 2 ? '#ff8a1a' : '#ffe15a' });
+  } else if (S.weapon === 'sword') {
+    hurt(best, dmg, opt);
+    for (const e of S.enemies) if (e !== best && !e.dead && Math.hypot(e.x - best.x, e.y - best.y) < 0.8) hurt(e, dmg * 0.6, opt);
+  } else if (S.weapon === 'mace') {
+    hurt(best, dmg, opt); best.stun = Math.max(best.stun || 0, best.k === 'boss' ? 0.35 : 0.7);
+  } else if (S.weapon === 'sling') {
+    S.shots.push({ x: BX + 0.5, y: BY + 0.5, e: best, a: 0, m: weaponPower(), sling: true, dmg: W.dmg, crit: W.crit });
+  } else {
+    hurt(best, dmg, opt);
+  }
+  if (S.weapon !== 'sling' && S.weapon !== 'staff') puff(tx, ty, '#ffffff');
+  settings.tips.bonks = (settings.tips.bonks || 0) + 1;
+  coachEvent('bonk');
   return true;
 }
 cv.addEventListener('pointerdown', ev => {
@@ -970,6 +1027,7 @@ window.addEventListener('keydown', ev => {
   if (!isNaN(n)) { const k = n === 0 ? 10 : n; if (k <= TOOL_ORDER.length) selectTool(TOOL_ORDER[k - 1]); }
   if (ev.key === ' ') { ev.preventDefault(); startWave(); }
   if (ev.key === 'f' || ev.key === 'F') toggleSpeed();
+  if (ev.key === 'a' || ev.key === 'A') openArmory();
 });
 
 // ---------- UI ----------
@@ -1033,6 +1091,7 @@ function refreshUI() {
   bs.textContent = S.phase === 'wave' ? '⚔️ Wave on!' : `▶ Start Wave ${S.wave + 1}`;
   bs.classList.toggle('pulse', S.phase === 'build' && coach.want === 'go');
   $('btnSpeed').textContent = `⏩ ${settings.speed}x`;
+  $('btnArmory').textContent = `${WEAPONS[S.weapon].icon} Armory`;
   for (const b of document.querySelectorAll('.tool')) {
     const t = b.dataset.t;
     b.classList.toggle('sel', t === tool);
@@ -1058,15 +1117,15 @@ function rulesHtml() {
     <li>🏰 Monsters walk from the <b>flashing gates</b> to your <b>Keep</b> in the middle. Each one that gets there takes ❤️.</li>
     <li>🧱 <b>Walls</b> change their path. If there is <b>any</b> open way, they take it, even a long one. Long path = more time in your traps.</li>
     <li>💥 If you close <b>every</b> way, they <b>bash through</b> your walls instead. The path line turns red where they will smash.</li>
-    <li>🪨 <b>Rocks</b> are part of the map. Nothing gets through them, and they never break.</li>
+    <li>🧱 The map starts with some <b>walls already built</b>. Build traps on them, or remove one and it goes into your Keep storage to build somewhere else.</li>
     <li>🔺 <b>Spikes</b> stab, ⚫ <b>Tar</b> slows, 🔥 <b>Fire</b> burns (double on tar!). 🌀 <b>Bounce</b> and 🎯 <b>Darts</b> go on the <b>side</b> of a wall or rock (tap near the side you want): Bounce knocks a monster 2 squares straight out (into a trap-filled break room?), Darts shoot straight out up to 2 squares, ⚡ Zapper chains between monsters.</li>
     <li>☁️ <b>Gas</b> puffs a poison cloud. Gas next to 🔥 Fire goes <b>BOOM</b>.</li>
     <li>⬆️ <b>Upgrade</b> a trap to Mk II and Mk III: more damage, faster reset. The blue ring on a trap shows its reset time.</li>
-    <li>👊 Tap or click a monster during a wave to <b>bonk</b> it.</li>
+    <li>👊 Tap or click a monster during a wave to hit it with your weapon. Buy and upgrade weapons in the ⚔️ <b>Armory</b>: Club, Sword, Mace, Bow, Wizard Staff.</li>
     <li><span class="crit">123!</span> Big orange numbers are <b>critical hits</b>: double damage.</li>
     <li>🪨 Every monster drops <b>stone</b> (walls, traps, Mk upgrades). Tougher ones also drop 🔩 <b>iron</b> and 💎 <b>crystals</b> for <b>rarity</b> upgrades: Common, <span style="color:#16a34a">Uncommon</span>, <span style="color:#2563eb">Rare</span>, <span style="color:#9333ea">Epic</span>, <span style="color:#ea580c">Legendary</span>, <span style="color:#ca8a04">Mythic</span>.</li>
     <li>🏰 Your Keep's <b>storage</b> gives you some free walls and traps at the start (they say <b>free</b> on the button).</li>
-    <li>⌨️ Keys: 1-9 and 0 pick a tool, Space starts the wave, F changes speed, right-click removes.</li>
+    <li>⌨️ Keys: 1-9 and 0 pick a tool, Space starts the wave, F changes speed, A opens the Armory, right-click removes.</li>
   </ul>`;
 }
 function showTitle() {
@@ -1092,6 +1151,40 @@ function newGame() {
   try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
   closeOverlay(); confirmArmed = false;
   coachStart(false); refreshUI();
+}
+function costText(c) { return [c.stone ? `${c.stone} 🪨` : '', c.iron ? `${c.iron} 🔩` : '', c.crystal ? `${c.crystal} 💎` : ''].filter(Boolean).join(' + '); }
+function canPay(c) { return S.mats >= (c.stone || 0) && S.iron >= (c.iron || 0) && S.crys >= (c.crystal || 0); }
+function pay(c) { S.mats -= c.stone || 0; S.iron -= c.iron || 0; S.crys -= c.crystal || 0; }
+function weaponUpCost(id, l) { return { stone: 20 * (l + 1) + (WEAPONS[id].cost ? WEAPONS[id].cost.stone / 2 : 0) }; }
+function openArmory() {
+  if (!S || S.phase === 'title') return;
+  const rows = WEAPON_ORDER.map(id => {
+    const W = WEAPONS[id], own = S.weapons[id], eq = S.weapon === id;
+    let btns;
+    if (!own) btns = `<button data-a="buy" data-w="${id}" ${canPay(W.cost) ? '' : 'disabled'}>Buy: ${costText(W.cost)}</button>`;
+    else {
+      const mk = own.l < MAX_LVL ? weaponUpCost(id, own.l) : null, rc = own.r < RARITY.length - 1 ? RAR_COST[own.r] : null;
+      btns = `${eq ? '<span class="eq">✔ Equipped</span>' : `<button data-a="eq" data-w="${id}" class="go">Equip</button>`}
+        <button data-a="mk" data-w="${id}" ${mk && canPay(mk) ? '' : 'disabled'}>⬆ ${mk ? `Mk ${own.l === 0 ? 'II' : 'III'}: ${costText(mk)}` : 'Mk III (max)'}</button>
+        <button data-a="rar" data-w="${id}" ${rc && canPay(rc) ? '' : 'disabled'} ${rc ? `style="border-left:6px solid ${RARITY[own.r + 1].col}"` : ''}>★ ${rc ? `${RARITY[own.r + 1].name}: ${rarCostText(rc)}` : 'Mythic (max)'}</button>`;
+    }
+    const pw = own ? (W.dmg * dmgMul(own.l) * rarMul(own.r)).toFixed(0) : W.dmg;
+    return `<div class="wRow${eq ? ' on' : ''}"><div class="wIc">${W.icon}</div><div class="wInfo"><b>${W.name}</b>${own ? ` <span>Mk ${['I', 'II', 'III'][own.l]}</span> <span class="rar" style="color:${RARITY[own.r].col}">${RARITY[own.r].name}</span>` : ''}
+      <div class="sub">${W.tip} Hit: ${pw}${id === 'sling' ? ', very fast' : ''}</div><div class="wBtns">${btns}</div></div></div>`;
+  }).join('');
+  openOverlay(`<h2>⚔️ Armory</h2><p class="sub">Your weapon is what a tap or click does during a wave. You have 🪨 ${S.mats} · 🔩 ${S.iron} · 💎 ${S.crys}</p>${rows}
+    <div class="row"><button id="aClose" class="go">▶ Back to the game</button></div>`);
+  $('panel').classList.add('wide');
+  $('aClose').onclick = () => { $('panel').classList.remove('wide'); closeOverlay(); refreshUI(); };
+  for (const b of document.querySelectorAll('#panel [data-a]')) b.onclick = () => {
+    const id = b.dataset.w, a = b.dataset.a, own = S.weapons[id];
+    if (a === 'buy') { pay(WEAPONS[id].cost); S.weapons[id] = { l: 0, r: 0 }; S.weapon = id; }
+    if (a === 'eq') S.weapon = id;
+    if (a === 'mk') { pay(weaponUpCost(id, own.l)); own.l++; }
+    if (a === 'rar') { pay(RAR_COST[own.r]); own.r++; }
+    if (S.phase === 'build') saveGame();
+    openArmory();
+  };
 }
 function openMenu() {
   if (!S || S.phase === 'title') return;
@@ -1122,13 +1215,13 @@ function showWin() {
 
 // ---------- guide (coach) ----------
 // Suggested first wall: plug the gap in the west rocks, so the path must go around them.
-const SUGGEST_WALL = [[4, 6], [4, 7], [4, 8]]; // closes the gap between the two rock lines
+const SUGGEST_WALL = [[4, 6], [4, 7], [4, 8]]; // closes the gap between the two starting wall lines
 const coach = { step: null, hl: null, glow: null, want: null };
 const STEPS = {
   intro: { text: () => `👋 Welcome, Keeper! Monsters want to smash your <b>Keep</b> 🏰 in the middle. Your job: build <b>walls</b> so they walk a long path, and fill that path with <b>traps</b>.`, next: 'gate' },
   gate: { text: () => `Monsters come in at the <b>flashing red arrow</b> 🚩. The moving dotted line shows the way they will walk <b>right now</b>: straight to your Keep. Let's make it longer!`, next: 'walls' },
-  walls: { text: () => `See the <b>rocks</b>? Monsters can't go through them. Pick <b>🧱 Wall</b> (already picked) and <b>drag across the 3 glowing squares</b> to close the gap. Watch the dotted path!`, hl: () => SUGGEST_WALL.filter(([x, y]) => !(S.wall[idx(x, y)] > 0)), glow: 'wall', want: 'walls' },
-  bend: { text: () => `See it? 3 walls (free from your Keep's storage 🏰) and the path now goes <b>all the way around</b> the rocks. Monsters always take an open way, even a long one. More steps = more time in your traps.<br>💥 But if you close <b>every</b> way, they will <b>bash through</b> a wall instead.`, next: 'spikes' },
+  walls: { text: () => `The map starts with some <b>walls</b> already built. Pick <b>🧱 Wall</b> (already picked) and <b>drag across the 3 glowing squares</b> to close the gap. Watch the dotted path!`, hl: () => SUGGEST_WALL.filter(([x, y]) => !(S.wall[idx(x, y)] > 0)), glow: 'wall', want: 'walls' },
+  bend: { text: () => `See it? 3 walls (free from your Keep's storage 🏰) and the path now goes <b>all the way around</b> the wall lines. Monsters always take an open way, even a long one. More steps = more time in your traps.<br>💥 But if you close <b>every</b> way, they will <b>bash through</b> a wall instead.`, next: 'spikes' },
   spikes: { text: () => `Now pick <b>🔺 Spikes</b> and put them <b>on the dotted path</b>. They stab every monster that steps on them.`, hl: () => pathHl(), glow: 'spikes', want: 'spikes' },
   tar: { text: () => `<b>⚫ Tar</b> slows monsters down, so they stand on your traps longer. Put tar on the path <b>right before</b> your spikes.`, hl: () => pathHl(), glow: 'tar', want: 'tar' },
   go: { text: () => `Looking good! Press <b>▶ Start Wave</b> (or Space) when you are ready.`, want: 'go' },
@@ -1217,6 +1310,7 @@ function frame(now) {
 $('btnStart').onclick = startWave;
 $('btnSpeed').onclick = toggleSpeed;
 $('btnMenu').onclick = openMenu;
+$('btnArmory').onclick = openArmory;
 $('gameName').textContent = CFG.name; document.title = CFG.name;
 window.addEventListener('resize', resize);
 loadSettings(); buildTools(); resize();

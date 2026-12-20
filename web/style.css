@@ -85,3 +85,13 @@ button.small { padding: 4px 8px; font-size: 13px; }
 .tool.freeT .cs { color: #9dff7a; }
 .pill.iron b { color: #cfe3ff; } .pill.crys b { color: #e3b5ff; }
 @media (max-width: 900px) { .stats .pill { padding: 3px 8px; font-size: 14px; } }
+
+#panel.wide { width: min(640px, 96vw); }
+.wRow { display: flex; gap: 10px; text-align: left; border: 2px solid #eadfc8; border-radius: 12px; padding: 8px; margin: 6px 0; align-items: flex-start; }
+.wRow.on { border-color: #d9822b; background: #fff3dc; }
+.wIc { font-size: 34px; line-height: 1; }
+.wInfo { flex: 1; }
+.wInfo .rar { font-weight: bold; text-shadow: 0 0 1px #000; }
+.wBtns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; align-items: center; }
+#panel .wBtns button { padding: 6px 10px; font-size: 14px; }
+.eq { font-weight: bold; color: #2f7a3a; }
