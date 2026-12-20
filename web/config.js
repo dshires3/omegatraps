@@ -2,5 +2,5 @@
 // "name" is the working name (D picks the final one).
 window.TD_CONFIG = {
   name: 'OmegaTraps',
-  build: '0.1'
+  build: '0.2'
 };
