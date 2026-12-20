@@ -31,7 +31,7 @@ const TOOLS = {
   darts:  { name: 'Darts',      icon: '🎯', cost: 25, unlock: 4, mount: true, tip: 'Goes on the SIDE of a wall or rock. Shoots darts straight out at monsters up to 2 squares away.' },
   zapper: { name: 'Zapper',     icon: '⚡', cost: 35, unlock: 5, mount: true, tip: 'Goes on the SIDE of a wall or rock. Zaps a monster in front, and the spark jumps to up to 3 more nearby.' },
   gas:    { name: 'Gas',        icon: '☁️', cost: 30, unlock: 6, tip: 'Floor trap. Puffs a poison cloud over the squares around it. Gas + Fire = BOOM!' },
-  upgrade:{ name: 'Upgrade',    icon: '⬆️', cost: 0,  unlock: 1, tip: 'Tap a trap to make it Mk II, then Mk III: hits harder and resets faster.' },
+  upgrade:{ name: 'Upgrade',    icon: '⬆️', cost: 0,  unlock: 1, tip: 'Tap a trap: Mk II and III (stone) hit harder and reset faster; rarity (iron, crystals) adds +30% damage per step.' },
   sell:   { name: 'Remove',     icon: '↩️', cost: 0,  unlock: 1, tip: 'Take back a wall or trap. Full refund between waves, half during a wave.' },
 };
 const TOOL_ORDER = ['wall', 'spikes', 'tar', 'fire', 'gas', 'bounce', 'darts', 'zapper', 'upgrade', 'sell'];
@@ -46,6 +46,23 @@ const BOUNCE = { dmg: 4, cd: 4, push: 2 };
 const ZAP = { dmg: 9, cd: 2.2, jumps: 3, jump: 1.4 }, GAS = { cd: 6, time: 3, tick: 0.5, dmg: 3, r: 1.5 }, BOOM = { dmg: 25, r: 1.6 };
 const TAR_SLOW = [0.45, 0.35, 0.25];
 const dmgMul = l => 1 + 0.5 * l, cdMul = l => 1 - 0.25 * l;   // Mk I, II, III
+// Rarity (same colors as Lanternfall). Each step up: +30% damage. Paid with rarer loot.
+const RARITY = [
+  { name: 'Common', col: '#9ca3af' }, { name: 'Uncommon', col: '#4ade80' }, { name: 'Rare', col: '#60a5fa' },
+  { name: 'Epic', col: '#c084fc' }, { name: 'Legendary', col: '#fb923c' }, { name: 'Mythic', col: '#facc15' },
+];
+const rarMul = r => 1 + 0.3 * r;
+const RAR_COST = [{ iron: 2 }, { iron: 4 }, { iron: 4, crystal: 1 }, { iron: 6, crystal: 2 }, { iron: 8, crystal: 4 }]; // to go from r to r+1
+// Loot: every monster drops stone; tougher ones drop iron and crystals (needed for rarity).
+const LOOT = { stone: { icon: '🪨', pill: 'matsPill' }, iron: { icon: '🔩', pill: 'ironPill' }, crystal: { icon: '💎', pill: 'crysPill' } };
+const DROPS = {
+  mud: [['stone', 4]],
+  scut: [['stone', 3], ['iron', 1, 0.35]],
+  boulder: [['stone', 12], ['iron', 2], ['crystal', 1, 0.35]],
+  boss: [['stone', 60], ['iron', 8], ['crystal', 5]],
+};
+// Keep storage: free walls and traps to get started (each new game).
+const STORAGE = { wall: 12, spikes: 2, tar: 2, bounce: 1 };
 const upCost = (t, l) => TOOLS[t].cost * (l + 1);                // to go from level l to l+1
 const ROCK = new Uint8Array(COLS * ROWS); for (const [x, y] of ROCKS) ROCK[y * COLS + x] = 1;
 const solid = i => ROCK[i] || S.wall[i] > 0;
@@ -64,6 +81,8 @@ function freshState() {
   return {
     wave: 0, hp: KEEP_HP, mats: START_MATS, phase: 'build',
     wall: new Float32Array(N), floor: new Array(N).fill(''), side: new Array(N * 4).fill(''), lvl: new Uint8Array(N), slvl: new Uint8Array(N * 4),
+    rar: new Uint8Array(N), srar: new Uint8Array(N * 4), free: new Uint8Array(N), sfree: new Uint8Array(N * 4),
+    iron: 0, crys: 0, store: Object.assign({}, STORAGE),
     fcd: new Float32Array(N * 4), fcdMax: new Float32Array(N * 4), fanim: new Float32Array(N * 4),
     cd: new Float32Array(N), cdMax: new Float32Array(N), anim: new Float32Array(N),
     flow: new Float32Array(N), enemies: [], shots: [], zaps: [], clouds: [], texts: [], drops: [], queue: [], spawnT: 0,
@@ -80,7 +99,8 @@ function saveSettings() { try { localStorage.setItem(SET_KEY, JSON.stringify(set
 function saveGame() {
   if (!S || S.phase !== 'build') return;
   const o = { v: 1, wave: S.wave, hp: S.hp, mats: S.mats, endless: S.endless,
-    wall: Array.from(S.wall, v => v > 0 ? 1 : 0), floor: S.floor, side: S.side, lvl: Array.from(S.lvl), slvl: Array.from(S.slvl), best: settings.best || 0 };
+    wall: Array.from(S.wall, v => v > 0 ? 1 : 0), floor: S.floor, side: S.side, lvl: Array.from(S.lvl), slvl: Array.from(S.slvl), rar: Array.from(S.rar), srar: Array.from(S.srar),
+    free: Array.from(S.free), sfree: Array.from(S.sfree), iron: S.iron, crys: S.crys, store: S.store, best: settings.best || 0 };
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(o)); } catch (e) {}
 }
 function loadGame() {
@@ -88,11 +108,12 @@ function loadGame() {
   if (!o || o.v !== 1) return false;
   S = freshState();
   S.wave = o.wave; S.hp = o.hp; S.mats = o.mats; S.endless = !!o.endless;
+  S.iron = o.iron || 0; S.crys = o.crys || 0; S.store = o.store || { wall: 0 };
   for (let i = 0; i < N; i++) {
     if (ROCK[i]) continue; // build 0.1 saves had no rocks: anything under a rock is dropped
     S.wall[i] = o.wall[i] ? WALL_HP : 0; S.floor[i] = o.floor[i] || '';
-    S.lvl[i] = o.lvl ? o.lvl[i] : 0;
-    for (let d = 0; d < 4; d++) if (o.side && o.side[i * 4 + d]) { S.side[i * 4 + d] = o.side[i * 4 + d]; S.slvl[i * 4 + d] = o.slvl[i * 4 + d] || 0; }
+    S.lvl[i] = o.lvl ? o.lvl[i] : 0; S.rar[i] = o.rar ? o.rar[i] : 0; S.free[i] = o.free ? o.free[i] : 0;
+    for (let d = 0; d < 4; d++) if (o.side && o.side[i * 4 + d]) { S.side[i * 4 + d] = o.side[i * 4 + d]; S.slvl[i * 4 + d] = o.slvl[i * 4 + d] || 0; S.srar[i * 4 + d] = o.srar ? o.srar[i * 4 + d] : 0; S.sfree[i * 4 + d] = o.sfree ? o.sfree[i * 4 + d] : 0; }
   }
   // (build 0.1 Arrow Walls on top of walls are refunded)
   if (o.arrow) S.mats += 30 * o.arrow.filter(Boolean).length;
@@ -222,7 +243,12 @@ function addText(x, y, txt, crit, color, small) {
 function kill(e) {
   e.dead = true; S.kills++;
   const k = KINDS[e.k];
-  S.drops.push({ x: e.x + e.ox, y: e.y + e.oy, v: k.drop, t: 0, sx: 0, sy: 0 });
+  let n = 0;
+  for (const [type, amt, chance] of DROPS[e.k]) {
+    if (chance && Math.random() > chance) continue;
+    S.drops.push({ x: e.x + e.ox + n * 0.25, y: e.y + e.oy, v: amt, type, t: -n * 0.08 });
+    n++;
+  }
   puff(e.x + e.ox, e.y + e.oy, k.col);
 }
 const puffs = [];
@@ -254,16 +280,16 @@ function update(dt) {
       continue;
     }
     if (here >= 0 && !solid(here)) {
-      const f = S.floor[here], l = S.lvl[here];
-      if (f === 'tar') { e.slow = 1.0; e.slowF = TAR_SLOW[l]; }
-      if (f === 'fire') { if (e.burn <= 0) e.burnT = 0.15; e.burn = FIRE.time; e.burnL = Math.max(e.burnL || 0, l); }
+      const f = S.floor[here], l = S.lvl[here], r = S.rar[here], pw = dmgMul(l) * rarMul(r);
+      if (f === 'tar') { e.slow = 1.0; e.slowF = TAR_SLOW[l] * (1 - 0.06 * r); }
+      if (f === 'fire') { if (e.burn <= 0) e.burnT = 0.15; e.burn = FIRE.time; e.burnM = Math.max(e.burnM || 1, pw); }
       if (f === 'gas' && S.cd[here] <= 0) {
         S.cd[here] = GAS.cd * cdMul(l); S.cdMax[here] = S.cd[here]; S.anim[here] = 0.4;
-        S.clouds.push({ x: cx + 0.5, y: cy + 0.5, t: 0, tick: 0, l });
+        S.clouds.push({ x: cx + 0.5, y: cy + 0.5, t: 0, tick: 0, m: pw });
       }
       if (f === 'spikes' && S.cd[here] <= 0) {
         S.cd[here] = SPIKE.cd * cdMul(l); S.cdMax[here] = S.cd[here]; S.anim[here] = 0.35;
-        for (const o of S.enemies) if (!o.dead && !o.kb && Math.floor(o.x) === cx && Math.floor(o.y) === cy) hurt(o, SPIKE.dmg * dmgMul(l), { color: '#ffffff' });
+        for (const o of S.enemies) if (!o.dead && !o.kb && Math.floor(o.x) === cx && Math.floor(o.y) === cy) hurt(o, SPIKE.dmg * pw, { color: '#ffffff' });
       }
     }
     if (e.dead) continue;
@@ -272,7 +298,7 @@ function update(dt) {
       if (e.burnT <= 0) {
         e.burnT += FIRE.tick;
         const tarred = e.slow > 0;
-        hurt(e, FIRE.dmg * dmgMul(e.burnL || 0) * (tarred ? 2 : 1), { color: tarred ? '#ff5a1f' : '#ffb347', critChance: 0.08 });
+        hurt(e, FIRE.dmg * (e.burnM || 1) * (tarred ? 2 : 1), { color: tarred ? '#ff5a1f' : '#ffb347', critChance: 0.08 });
         if (tarred && !settings.tips.combo) { settings.tips.combo = 1; saveSettings(); toast('🔥⚫ <b>Combo!</b> Tar-soaked monsters burn double!', 3.5); }
       }
       if (e.dead) continue;
@@ -310,7 +336,7 @@ function update(dt) {
     const m = S.side[f];
     if (!m || S.fcd[f] > 0) continue;
     const i = f >> 2, d = f & 3; if (!solid(i)) continue;
-    const [dx, dy] = DIRS[d], wx = i % COLS + 0.5, wy = ((i / COLS) | 0) + 0.5, l = S.slvl[f];
+    const [dx, dy] = DIRS[d], wx = i % COLS + 0.5, wy = ((i / COLS) | 0) + 0.5, l = S.slvl[f], r = S.srar[f], pw = dmgMul(l) * rarMul(r);
     const reach = m === 'darts' ? DART.range : m === 'zapper' ? 1.7 : 1.35;
     let best = null, bd = reach;
     for (const e of S.enemies) {
@@ -331,13 +357,13 @@ function update(dt) {
         if (!nb) break; hit.push(nb); pts.push([nb.x + nb.ox, nb.y + nb.oy]); cur = nb;
       }
       S.zaps.push({ pts, t: 0 });
-      for (const o of hit) { hurt(o, ZAP.dmg * dmgMul(l), { color: '#c9f2ff' }); o.slow = Math.max(o.slow, 0.3); o.slowF = Math.min(o.slowF || 1, 0.3); }
+      for (const o of hit) { hurt(o, ZAP.dmg * pw, { color: '#c9f2ff' }); o.slow = Math.max(o.slow, 0.3); o.slowF = Math.min(o.slowF || 1, 0.3); }
       if (hit.length > 1 && !settings.tips.chain) { settings.tips.chain = 1; saveSettings(); toast(`⚡ <b>Chain zap!</b> The spark jumped to ${hit.length} monsters. Bunch them up in a break room!`, 3.5); }
     } else if (m === 'darts') {
-      S.shots.push({ x: wx + dx * 0.5, y: wy + dy * 0.5, e: best, a: Math.atan2(dy, dx), l });
+      S.shots.push({ x: wx + dx * 0.5, y: wy + dy * 0.5, e: best, a: Math.atan2(dy, dx), m: pw });
     } else {
-      knockAway(best, dx, dy, best.k === 'boulder' ? 1 : BOUNCE.push);
-      hurt(best, BOUNCE.dmg * dmgMul(l), { color: '#9fe8ff' });
+      knockAway(best, dx, dy, (best.k === 'boulder' ? 1 : BOUNCE.push) + (r >= 3 ? 1 : 0));
+      hurt(best, BOUNCE.dmg * pw, { color: '#9fe8ff' });
       if (!settings.tips.bounced) { settings.tips.bounced = 1; saveSettings(); toast('🌀 <b>Boing!</b> Knocked 2 squares away from the wall. Now it has to walk back over your traps!', 3.5); }
     }
   }
@@ -353,13 +379,13 @@ function update(dt) {
       c.t = 99; S.shake = Math.max(S.shake, 0.35);
       for (let k = 0; k < 18; k++) puffs.push({ x: c.x, y: c.y, vx: rnd(-4, 4), vy: rnd(-4, 3), t: 0, col: k % 2 ? '#ff8a1a' : '#ffe15a' });
       addText(c.x, c.y - 0.6, 'BOOM!', false, '#ffb347');
-      for (const e of S.enemies) if (!e.dead && Math.hypot(e.x - c.x, e.y - c.y) < BOOM.r) hurt(e, BOOM.dmg * dmgMul(c.l), { color: '#ffb347', critChance: 0.25 });
+      for (const e of S.enemies) if (!e.dead && Math.hypot(e.x - c.x, e.y - c.y) < BOOM.r) hurt(e, BOOM.dmg * (c.m || 1), { color: '#ffb347', critChance: 0.25 });
       if (!settings.tips.boom) { settings.tips.boom = 1; saveSettings(); toast('☁️🔥 <b>BOOM!</b> Gas next to fire explodes!', 3.5); }
       continue;
     }
     if (c.tick <= 0) {
       c.tick += GAS.tick;
-      for (const e of S.enemies) if (!e.dead && !e.kb && Math.hypot(e.x - c.x, e.y - c.y) < GAS.r) hurt(e, GAS.dmg * dmgMul(c.l), { color: '#b6ff6a', critChance: 0.06 });
+      for (const e of S.enemies) if (!e.dead && !e.kb && Math.hypot(e.x - c.x, e.y - c.y) < GAS.r) hurt(e, GAS.dmg * (c.m || 1), { color: '#b6ff6a', critChance: 0.06 });
     }
   }
   S.clouds = S.clouds.filter(c => c.t < GAS.time);
@@ -367,7 +393,7 @@ function update(dt) {
     if (s.e.dead) { s.done = true; continue; }
     const dx = s.e.x + s.e.ox - s.x, dy = s.e.y + s.e.oy - s.y, d = Math.hypot(dx, dy), sp = 10 * dt;
     s.a = Math.atan2(dy, dx);
-    if (d <= sp + 0.1) { s.done = true; hurt(s.e, DART.dmg * dmgMul(s.l || 0), { color: '#e8f4ff' }); }
+    if (d <= sp + 0.1) { s.done = true; hurt(s.e, DART.dmg * (s.m || 1), { color: '#e8f4ff' }); }
     else { s.x += dx / d * sp; s.y += dy / d * sp; }
   }
   S.shots = S.shots.filter(s => !s.done);
@@ -375,11 +401,12 @@ function update(dt) {
   // drops fly to the materials counter (top-left corner)
   for (const d of S.drops) {
     d.t += dt;
+    if (d.t < 0) continue;
     if (d.t > 0.45) {
       const p = Math.min(1, (d.t - 0.45) / 0.5);
       if (!d.fx) { d.fx = d.x; d.fy = d.y; }
       d.x = d.fx + (matsTarget().x - d.fx) * p * p; d.y = d.fy + (matsTarget().y - d.fy) * p * p;
-      if (p >= 1) { d.done = true; S.mats += d.v; bump('matsPill'); refreshUI(); }
+      if (p >= 1) { d.done = true; addLoot(d.type, d.v); bump(LOOT[d.type].pill); refreshUI(); }
     }
   }
   S.drops = S.drops.filter(d => !d.done);
@@ -432,6 +459,7 @@ function reachKeep(e) {
   refreshUI();
   if (S.hp <= 0) lose();
 }
+function addLoot(type, v) { if (type === 'iron') S.iron += v; else if (type === 'crystal') S.crys += v; else S.mats += v; }
 function matsTarget() { return { x: 0.3, y: -0.6 }; }
 
 // ---------- building ----------
@@ -455,10 +483,30 @@ function pickSide(i, u, v, want) {
 }
 let aim = [0.5, 0.5]; // where inside the square the pointer is (0-1), used to pick a wall side
 function trapAt(i, u = aim[0], v = aim[1]) {
-  if (S.floor[i]) return { t: S.floor[i], l: S.lvl[i], f: -1 };
+  if (S.floor[i]) return { t: S.floor[i], l: S.lvl[i], r: S.rar[i], free: S.free[i], f: -1, i };
   if (!solid(i)) return null;
   const d = pickSide(i, u, v, 'trap');
-  return d < 0 ? null : { t: S.side[i * 4 + d], l: S.slvl[i * 4 + d], f: i * 4 + d };
+  const f = i * 4 + d;
+  return d < 0 ? null : { t: S.side[f], l: S.slvl[f], r: S.srar[f], free: S.sfree[f], f, i };
+}
+function rarCostText(c) { return [c.iron ? `${c.iron} 🔩` : '', c.crystal ? `${c.crystal} 💎` : ''].filter(Boolean).join(' + '); }
+function canRarity(tr) {
+  if (!tr) return 'Tap a trap first';
+  if (tr.r >= RARITY.length - 1) return 'Already Mythic (max)';
+  const c = RAR_COST[tr.r];
+  if (S.iron < (c.iron || 0) || S.crys < (c.crystal || 0)) return `Need ${rarCostText(c)}`;
+  return '';
+}
+function rarityUp(tr) {
+  const why = canRarity(tr); if (why) { toast(why, 1.6); return false; }
+  const c = RAR_COST[tr.r]; S.iron -= c.iron || 0; S.crys -= c.crystal || 0;
+  if (tr.f >= 0) { S.srar[tr.f]++; S.fanim[tr.f] = 0.4; } else { S.rar[tr.i]++; S.anim[tr.i] = 0.4; }
+  const R2 = RARITY[tr.r + 1], x = tr.i % COLS, y = (tr.i / COLS) | 0;
+  for (let k = 0; k < 10; k++) puffs.push({ x: x + 0.5, y: y + 0.5, vx: rnd(-2, 2), vy: rnd(-2.5, 1), t: 0, col: R2.col });
+  addText(x + 0.5, y + 0.1, R2.name + '!', false, R2.col);
+  settings.tips.rarity = (settings.tips.rarity || 0) + 1;
+  if (S.phase === 'build') saveGameSoon();
+  refreshUI(); return true;
 }
 function canPlace(t, x, y) {
   if (!inB(x, y)) return 'Off the map';
@@ -474,7 +522,7 @@ function canPlace(t, x, y) {
   if (isKeep(x, y)) return 'That is your Keep';
   if (gateAt(x, y) >= 0) return 'Keep the gate clear';
   if (!unlocked(t)) return `${TOOLS[t].name} unlocks at wave ${TOOLS[t].unlock}`;
-  if (S.mats < TOOLS[t].cost) return `Need ${TOOLS[t].cost} 🪨`;
+  if (!(S.store[t] > 0) && S.mats < TOOLS[t].cost) return `Need ${TOOLS[t].cost} 🪨`;
   if (TOOLS[t].mount) {
     if (!solid(i)) return `${TOOLS[t].name} goes on the side of a wall or rock`;
     return pickSide(i, aim[0], aim[1], 'free') < 0 ? 'No open side left on this wall' : '';
@@ -493,9 +541,15 @@ function place(t, x, y, quiet, u, v) {
     const rate = S.phase === 'build' ? 1 : 0.5;
     let back = 0;
     const tr = trapAt(i);
-    if (tr && tr.f >= 0) { back += invested(tr.t, tr.l); S.side[tr.f] = ''; S.slvl[tr.f] = 0; }
-    else if (S.wall[i] > 0) { back += TOOLS.wall.cost; for (let d = 0; d < 4; d++) if (S.side[i * 4 + d]) back += invested(S.side[i * 4 + d], S.slvl[i * 4 + d]); clearSides(i); S.wall[i] = 0; flowDirty = true; }
-    else if (S.floor[i]) { back += invested(S.floor[i], S.lvl[i]); S.floor[i] = ''; S.lvl[i] = 0; }
+    // free items from Keep storage go back to storage (their upgrades are refunded in stone)
+    const giveBack = (t, l, free) => { if (free) { S.store[t] = (S.store[t] || 0) + 1; return invested(t, l) - TOOLS[t].cost; } return invested(t, l); };
+    if (tr && tr.f >= 0) { back += giveBack(tr.t, tr.l, tr.free); S.side[tr.f] = ''; S.slvl[tr.f] = 0; S.srar[tr.f] = 0; S.sfree[tr.f] = 0; }
+    else if (S.wall[i] > 0) {
+      back += giveBack('wall', 0, S.free[i]);
+      for (let d = 0; d < 4; d++) { const f = i * 4 + d; if (S.side[f]) back += giveBack(S.side[f], S.slvl[f], S.sfree[f]); S.srar[f] = 0; S.sfree[f] = 0; }
+      clearSides(i); S.wall[i] = 0; S.free[i] = 0; flowDirty = true;
+    }
+    else if (S.floor[i]) { back += giveBack(S.floor[i], S.lvl[i], S.free[i]); S.floor[i] = ''; S.lvl[i] = 0; S.rar[i] = 0; S.free[i] = 0; }
     back = Math.floor(back * rate); S.mats += back;
     addText(x + 0.5, y + 0.3, `+${back} 🪨`, false, '#9dff7a', true);
   } else if (t === 'upgrade') {
@@ -506,10 +560,11 @@ function place(t, x, y, quiet, u, v) {
     addText(x + 0.5, y + 0.2, `Mk ${tr.l === 0 ? 'II' : 'III'}!`, false, '#ffe15a');
     settings.tips.upgraded = (settings.tips.upgraded || 0) + 1;
   } else {
-    S.mats -= TOOLS[t].cost;
-    if (t === 'wall') { S.wall[i] = WALL_HP; flowDirty = true; }
-    else if (TOOLS[t].mount) { const d = pickSide(i, aim[0], aim[1], 'free'); S.side[i * 4 + d] = t; S.slvl[i * 4 + d] = 0; S.fanim[i * 4 + d] = 0.3; }
-    else { S.floor[i] = t; S.lvl[i] = 0; }
+    const free = S.store[t] > 0 ? 1 : 0;
+    if (free) S.store[t]--; else S.mats -= TOOLS[t].cost;
+    if (t === 'wall') { S.wall[i] = WALL_HP; S.free[i] = free; flowDirty = true; }
+    else if (TOOLS[t].mount) { const d = pickSide(i, aim[0], aim[1], 'free'), f = i * 4 + d; S.side[f] = t; S.slvl[f] = 0; S.srar[f] = 0; S.sfree[f] = free; S.fanim[f] = 0.3; }
+    else { S.floor[i] = t; S.lvl[i] = 0; S.rar[i] = 0; S.free[i] = free; }
     S.anim[i] = 0.25;
     settings.tips['built_' + t] = (settings.tips['built_' + t] || 0) + 1;
   }
@@ -604,7 +659,7 @@ function drawFloorTrap(i) {
       ctx.fillStyle = '#ffd24a'; ctx.beginPath(); ctx.moveTo(fxp - cs * 0.05, fb); ctx.quadraticCurveTo(fxp, fb - cs * 0.3 * fl, fxp + cs * 0.05, fb); ctx.fill();
     }
   }
-  drawLevelAndTimer(i, S.lvl[i]);
+  drawLevelAndTimer(i, S.lvl[i], S.rar[i]);
 }
 function drawWall(i) {
   if (S.wall[i] <= 0) return;
@@ -656,6 +711,7 @@ function drawSides(i) {
       ctx.fillStyle = '#2e8fb8'; rr(cs * 0.36, -cs * 0.3, cs * 0.12, cs * 0.6, cs * 0.04); ctx.fill();
       ctx.fillStyle = a > 0 ? '#ffd25a' : '#5fd0ff'; rr(cs * 0.4 + len, -cs * 0.26, cs * 0.09, cs * 0.52, cs * 0.04); ctx.fill();
     }
+    if (S.srar[f]) { const rc = RARITY[S.srar[f]].col; ctx.fillStyle = rc; if (S.srar[f] >= 4) { ctx.shadowColor = rc; ctx.shadowBlur = 6; } ctx.fillRect(cs * 0.24, -cs * 0.36, cs * 0.06, cs * 0.72); ctx.shadowBlur = 0; }
     // Mk stars along the side
     for (let k = 0; k < S.slvl[f]; k++) { ctx.fillStyle = '#ffd25a'; ctx.strokeStyle = '#5a3a00'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(cs * 0.18, (k ? 0.12 : -0.12) * cs, cs * 0.07, 0, 7); ctx.fill(); ctx.stroke(); }
     // reset timer ring
@@ -667,8 +723,13 @@ function drawSides(i) {
     ctx.restore();
   }
 }
-function drawLevelAndTimer(i, l) {
+function drawLevelAndTimer(i, l, r) {
   const x = (i % COLS) * cs, y = ((i / COLS) | 0) * cs;
+  if (r) { // rarity frame in the rarity color
+    ctx.strokeStyle = RARITY[r].col; ctx.lineWidth = Math.max(2, cs * 0.07);
+    if (r >= 4) { ctx.shadowColor = RARITY[r].col; ctx.shadowBlur = 6 + 3 * Math.sin(S.t * 5); }
+    rr(x + cs * 0.06, y + cs * 0.06, cs * 0.88, cs * 0.88, cs * 0.14); ctx.stroke(); ctx.shadowBlur = 0;
+  }
   for (let k = 0; k < l; k++) { // Mk pips: one gold star per upgrade
     ctx.fillStyle = '#ffd25a'; ctx.strokeStyle = '#5a3a00'; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.arc(x + cs * (0.16 + k * 0.2), y + cs * 0.16, cs * 0.08, 0, 7); ctx.fill(); ctx.stroke();
@@ -821,19 +882,20 @@ function draw() {
   for (const p of puffs) { ctx.globalAlpha = 1 - p.t / 0.5; ctx.fillStyle = p.col; ctx.beginPath(); ctx.arc(p.x * cs, p.y * cs, cs * 0.08, 0, 7); ctx.fill(); }
   ctx.globalAlpha = 1;
   for (const d of S.drops) {
+    if (d.t < 0) continue;
     const b = d.t < 0.45 ? Math.sin(d.t / 0.45 * Math.PI) * cs * 0.35 : 0;
-    ctx.font = `${cs * 0.45}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('🪨', d.x * cs, d.y * cs - b);
-    if (d.t < 0.6) { ctx.font = `bold ${Math.max(11, cs * 0.32)}px "Trebuchet MS", Roboto, sans-serif`; ctx.lineWidth = 3; ctx.strokeStyle = '#123'; ctx.strokeText('+' + d.v, d.x * cs + cs * 0.35, d.y * cs - b - cs * 0.25); ctx.fillStyle = '#9dff7a'; ctx.fillText('+' + d.v, d.x * cs + cs * 0.35, d.y * cs - b - cs * 0.25); }
+    ctx.font = `${cs * 0.45}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(LOOT[d.type].icon, d.x * cs, d.y * cs - b);
+    if (d.t < 0.6) { ctx.font = `bold ${Math.max(11, cs * 0.32)}px "Trebuchet MS", Roboto, sans-serif`; ctx.lineWidth = 3; ctx.strokeStyle = '#123'; ctx.strokeText('+' + d.v, d.x * cs + cs * 0.35, d.y * cs - b - cs * 0.25); ctx.fillStyle = d.type === 'crystal' ? '#e3b5ff' : d.type === 'iron' ? '#cfe3ff' : '#9dff7a'; ctx.fillText('+' + d.v, d.x * cs + cs * 0.35, d.y * cs - b - cs * 0.25); }
   }
   // hover ghost
   if (hover && !overlayOpen()) {
     const [hx, hy] = hover, why = canPlace(tool, hx, hy);
     ctx.strokeStyle = why ? 'rgba(255,80,80,.9)' : 'rgba(140,255,140,.95)'; ctx.lineWidth = 2.5; ctx.strokeRect(hx * cs + 1.5, hy * cs + 1.5, cs - 3, cs - 3);
     if (tool === 'upgrade') { const tr = trapAt(idx(hx, hy)); if (tr) {
-      const lab = tr.l >= MAX_LVL ? 'MAX' : `⬆ Mk ${tr.l === 0 ? 'II' : 'III'}: ${upCost(tr.t, tr.l)} 🪨`;
+      const lab = `${TOOLS[tr.t].name} Mk ${['I', 'II', 'III'][tr.l]} · ${RARITY[tr.r].name}: tap`;
       ctx.font = `bold ${Math.max(11, cs * 0.34)}px "Trebuchet MS", Roboto, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       const w = ctx.measureText(lab).width + 10; ctx.fillStyle = 'rgba(20,20,10,.85)'; rr((hx + 0.5) * cs - w / 2, (hy - 0.55) * cs, w, cs * 0.45, 6); ctx.fill();
-      ctx.fillStyle = why ? '#ff9b9b' : '#ffe15a'; ctx.fillText(lab, (hx + 0.5) * cs, (hy - 0.33) * cs); } }
+      ctx.fillStyle = RARITY[tr.r].r ? '#fff' : (tr.r ? RARITY[tr.r].col : '#ffe15a'); ctx.fillText(lab, (hx + 0.5) * cs, (hy - 0.33) * cs); } }
     if (!why && TOOLS[tool].mount) { // show which side it will go on
       const d = pickSide(idx(hx, hy), aim[0], aim[1], 'free');
       ctx.save(); ctx.translate((hx + 0.5) * cs, (hy + 0.5) * cs); ctx.rotate(d * Math.PI / 2);
@@ -883,6 +945,8 @@ cv.addEventListener('pointerdown', ev => {
   aim = [fx - x, fy - y];
   if (ev.button === 2) { place('sell', x, y); return; }
   if (tryBonk(fx, fy)) return;
+  if (tool === 'upgrade') { openUp(x, y); return; }
+  closeUp();
   cv.setPointerCapture(ev.pointerId);
   dragging = true; lastCell = x + ',' + y;
   place(tool, x, y);
@@ -918,7 +982,43 @@ function buildTools() {
     nav.appendChild(b);
   });
 }
+// ---------- upgrade panel (Mk level with stone, rarity with iron/crystals) ----------
+let upAt = null;
+function openUp(x, y) {
+  if (!inB(x, y)) return closeUp();
+  const tr = trapAt(idx(x, y));
+  if (!tr) { closeUp(); toast('Tap a trap to upgrade it', 1.4); return; }
+  upAt = { x, y, aim: aim.slice() };
+  renderUp();
+}
+function closeUp() { upAt = null; $('upPanel').classList.add('hidden'); }
+function renderUp() {
+  if (!upAt) return;
+  aim = upAt.aim;
+  const i = idx(upAt.x, upAt.y), tr = trapAt(i);
+  if (!tr) return closeUp();
+  const R1 = RARITY[tr.r], R2 = RARITY[tr.r + 1];
+  const mkWhy = tr.l >= MAX_LVL ? 'Max level' : S.mats < upCost(tr.t, tr.l) ? `Need ${upCost(tr.t, tr.l)} 🪨` : '';
+  const rWhy = canRarity(tr);
+  const pw = (dmgMul(tr.l) * rarMul(tr.r)).toFixed(1);
+  const p = $('upPanel');
+  p.innerHTML = `<div class="upHead"><b>${TOOLS[tr.t].icon} ${TOOLS[tr.t].name}</b> <span>Mk ${['I', 'II', 'III'][tr.l]}</span> <span class="rar" style="color:${R1.col}">${R1.name}</span><button id="upX" class="small ghost">✖</button></div>
+    <div class="upStat">Power x${pw} · reset ${Math.round(cdMul(tr.l) * 100)}%</div>
+    <button id="upMk" ${mkWhy ? 'disabled' : ''}>⬆ ${tr.l >= MAX_LVL ? 'Mk III (max)' : `Mk ${tr.l === 0 ? 'II' : 'III'}: ${upCost(tr.t, tr.l)} 🪨`}<small>${mkWhy && tr.l < MAX_LVL ? mkWhy : '+50% damage, faster reset'}</small></button>
+    <button id="upRar" ${rWhy ? 'disabled' : ''} style="${R2 ? `border-left:6px solid ${R2.col}` : ''}">★ ${R2 ? `${R2.name}: ${rarCostText(RAR_COST[tr.r])}` : 'Mythic (max)'}<small>${R2 ? (rWhy ? rWhy + ' (from tougher monsters)' : '+30% damage') : ''}</small></button>`;
+  p.classList.remove('hidden');
+  // place it beside the trap, inside the play area
+  const cr = cv.getBoundingClientRect(), sr = $('stage').getBoundingClientRect();
+  let left = cr.left - sr.left + (upAt.x + 1.1) * cs, top = cr.top - sr.top + (upAt.y - 0.5) * cs;
+  if (left + p.offsetWidth > sr.width - 4) left = cr.left - sr.left + upAt.x * cs - p.offsetWidth - cs * 0.1;
+  top = Math.max(4, Math.min(top, sr.height - p.offsetHeight - 4));
+  p.style.left = Math.max(4, left) + 'px'; p.style.top = top + 'px';
+  $('upX').onclick = closeUp;
+  $('upMk').onclick = () => { aim = upAt.aim; place('upgrade', upAt.x, upAt.y); renderUp(); };
+  $('upRar').onclick = () => { aim = upAt.aim; rarityUp(trapAt(idx(upAt.x, upAt.y))); renderUp(); };
+}
 function selectTool(t) {
+  if (t !== 'upgrade') closeUp();
   if (!unlocked(t)) { toast(`${TOOLS[t].icon} ${TOOLS[t].name} unlocks at wave ${TOOLS[t].unlock}`, 1.8); return; }
   tool = t; coachEvent('tool', { t }); refreshUI();
 }
@@ -926,6 +1026,7 @@ function refreshUI() {
   if (!S) return;
   $('hpText').textContent = S.hp;
   $('matsText').textContent = S.mats;
+  $('ironText').textContent = S.iron; $('crysText').textContent = S.crys;
   $('waveText').textContent = S.phase === 'wave' ? `${S.wave + 1}` : `${S.wave + 1}` + (S.endless ? '' : ` / ${FINAL_WAVE}`);
   const bs = $('btnStart');
   bs.disabled = S.phase !== 'build';
@@ -936,9 +1037,10 @@ function refreshUI() {
     const t = b.dataset.t;
     b.classList.toggle('sel', t === tool);
     b.classList.toggle('locked', !unlocked(t));
-    b.classList.toggle('poor', unlocked(t) && TOOLS[t].cost > S.mats);
+    b.classList.toggle('poor', unlocked(t) && TOOLS[t].cost > S.mats && !(S.store[t] > 0));
+    b.classList.toggle('freeT', S.store[t] > 0);
     b.classList.toggle('glow', coach.glow === t && tool !== t);
-    b.querySelector('.cs').textContent = unlocked(t) ? (TOOLS[t].cost ? TOOLS[t].cost + ' 🪨' : t === 'upgrade' ? 'tap a trap' : 'refund') : `🔒 wave ${TOOLS[t].unlock}`;
+    b.querySelector('.cs').textContent = !unlocked(t) ? `🔒 wave ${TOOLS[t].unlock}` : S.store[t] > 0 ? `🏰 free x${S.store[t]}` : TOOLS[t].cost ? TOOLS[t].cost + ' 🪨' : t === 'upgrade' ? 'tap a trap' : 'refund';
   }
   $('toolTip').textContent = `${TOOLS[tool].icon} ${TOOLS[tool].name}: ${TOOLS[tool].tip}`;
 }
@@ -962,7 +1064,8 @@ function rulesHtml() {
     <li>⬆️ <b>Upgrade</b> a trap to Mk II and Mk III: more damage, faster reset. The blue ring on a trap shows its reset time.</li>
     <li>👊 Tap or click a monster during a wave to <b>bonk</b> it.</li>
     <li><span class="crit">123!</span> Big orange numbers are <b>critical hits</b>: double damage.</li>
-    <li>🪨 Defeated monsters drop <b>materials</b>. You also get a bonus for each wave you clear.</li>
+    <li>🪨 Every monster drops <b>stone</b> (walls, traps, Mk upgrades). Tougher ones also drop 🔩 <b>iron</b> and 💎 <b>crystals</b> for <b>rarity</b> upgrades: Common, <span style="color:#16a34a">Uncommon</span>, <span style="color:#2563eb">Rare</span>, <span style="color:#9333ea">Epic</span>, <span style="color:#ea580c">Legendary</span>, <span style="color:#ca8a04">Mythic</span>.</li>
+    <li>🏰 Your Keep's <b>storage</b> gives you some free walls and traps at the start (they say <b>free</b> on the button).</li>
     <li>⌨️ Keys: 1-9 and 0 pick a tool, Space starts the wave, F changes speed, right-click removes.</li>
   </ul>`;
 }
@@ -1025,7 +1128,7 @@ const STEPS = {
   intro: { text: () => `👋 Welcome, Keeper! Monsters want to smash your <b>Keep</b> 🏰 in the middle. Your job: build <b>walls</b> so they walk a long path, and fill that path with <b>traps</b>.`, next: 'gate' },
   gate: { text: () => `Monsters come in at the <b>flashing red arrow</b> 🚩. The moving dotted line shows the way they will walk <b>right now</b>: straight to your Keep. Let's make it longer!`, next: 'walls' },
   walls: { text: () => `See the <b>rocks</b>? Monsters can't go through them. Pick <b>🧱 Wall</b> (already picked) and <b>drag across the 3 glowing squares</b> to close the gap. Watch the dotted path!`, hl: () => SUGGEST_WALL.filter(([x, y]) => !(S.wall[idx(x, y)] > 0)), glow: 'wall', want: 'walls' },
-  bend: { text: () => `See it? 3 walls and the path now goes <b>all the way around</b> the rocks. Monsters always take an open way, even a long one. More steps = more time in your traps.<br>💥 But if you close <b>every</b> way, they will <b>bash through</b> a wall instead.`, next: 'spikes' },
+  bend: { text: () => `See it? 3 walls (free from your Keep's storage 🏰) and the path now goes <b>all the way around</b> the rocks. Monsters always take an open way, even a long one. More steps = more time in your traps.<br>💥 But if you close <b>every</b> way, they will <b>bash through</b> a wall instead.`, next: 'spikes' },
   spikes: { text: () => `Now pick <b>🔺 Spikes</b> and put them <b>on the dotted path</b>. They stab every monster that steps on them.`, hl: () => pathHl(), glow: 'spikes', want: 'spikes' },
   tar: { text: () => `<b>⚫ Tar</b> slows monsters down, so they stand on your traps longer. Put tar on the path <b>right before</b> your spikes.`, hl: () => pathHl(), glow: 'tar', want: 'tar' },
   go: { text: () => `Looking good! Press <b>▶ Start Wave</b> (or Space) when you are ready.`, want: 'go' },
