@@ -29,10 +29,12 @@ const TOOLS = {
   fire:   { name: 'Fire',       icon: '🔥', cost: 25, unlock: 2, tip: 'Floor trap. Sets monsters on fire. Burns double on tar-soaked monsters!' },
   bounce: { name: 'Bounce',     icon: '🌀', cost: 25, unlock: 3, mount: true, tip: 'Goes on the SIDE of a wall or rock. Knocks a monster in front of it 2 squares straight out. Aim it into a pocket of traps (a break room)!' },
   darts:  { name: 'Darts',      icon: '🎯', cost: 25, unlock: 4, mount: true, tip: 'Goes on the SIDE of a wall or rock. Shoots darts straight out at monsters up to 2 squares away.' },
+  zapper: { name: 'Zapper',     icon: '⚡', cost: 35, unlock: 5, mount: true, tip: 'Goes on the SIDE of a wall or rock. Zaps a monster in front, and the spark jumps to up to 3 more nearby.' },
+  gas:    { name: 'Gas',        icon: '☁️', cost: 30, unlock: 6, tip: 'Floor trap. Puffs a poison cloud over the squares around it. Gas + Fire = BOOM!' },
   upgrade:{ name: 'Upgrade',    icon: '⬆️', cost: 0,  unlock: 1, tip: 'Tap a trap to make it Mk II, then Mk III: hits harder and resets faster.' },
   sell:   { name: 'Remove',     icon: '↩️', cost: 0,  unlock: 1, tip: 'Take back a wall or trap. Full refund between waves, half during a wave.' },
 };
-const TOOL_ORDER = ['wall', 'spikes', 'tar', 'fire', 'bounce', 'darts', 'upgrade', 'sell'];
+const TOOL_ORDER = ['wall', 'spikes', 'tar', 'fire', 'gas', 'bounce', 'darts', 'zapper', 'upgrade', 'sell'];
 const KINDS = {
   mud:     { name: 'Mudling',     hp: 20,  spd: 1.5, bash: 10, hurt: 1,  drop: 4,  r: 0.27, col: '#7fa03c', dark: '#4b6a1d' },
   scut:    { name: 'Scuttler',    hp: 12,  spd: 2.5, bash: 5,  hurt: 1,  drop: 3,  r: 0.21, col: '#a65ad3', dark: '#682c92' },
@@ -41,6 +43,7 @@ const KINDS = {
 };
 const SPIKE = { dmg: 8, cd: 0.7 }, FIRE = { tick: 0.5, dmg: 2, time: 3 }, DART = { dmg: 6, cd: 0.9, range: 2.5 }, BONK = { dmg: 4, cd: 0.22 };
 const BOUNCE = { dmg: 4, cd: 4, push: 2 };
+const ZAP = { dmg: 9, cd: 2.2, jumps: 3, jump: 1.4 }, GAS = { cd: 6, time: 3, tick: 0.5, dmg: 3, r: 1.5 }, BOOM = { dmg: 25, r: 1.6 };
 const TAR_SLOW = [0.45, 0.35, 0.25];
 const dmgMul = l => 1 + 0.5 * l, cdMul = l => 1 - 0.25 * l;   // Mk I, II, III
 const upCost = (t, l) => TOOLS[t].cost * (l + 1);                // to go from level l to l+1
@@ -63,7 +66,7 @@ function freshState() {
     wall: new Float32Array(N), floor: new Array(N).fill(''), side: new Array(N * 4).fill(''), lvl: new Uint8Array(N), slvl: new Uint8Array(N * 4),
     fcd: new Float32Array(N * 4), fcdMax: new Float32Array(N * 4), fanim: new Float32Array(N * 4),
     cd: new Float32Array(N), cdMax: new Float32Array(N), anim: new Float32Array(N),
-    flow: new Float32Array(N), enemies: [], shots: [], texts: [], drops: [], queue: [], spawnT: 0,
+    flow: new Float32Array(N), enemies: [], shots: [], zaps: [], clouds: [], texts: [], drops: [], queue: [], spawnT: 0,
     waveGates: [], kills: 0, endless: false, bonkCd: 0, shake: 0, t: 0, spent: {},
   };
 }
@@ -253,6 +256,10 @@ function update(dt) {
       const f = S.floor[here], l = S.lvl[here];
       if (f === 'tar') { e.slow = 1.0; e.slowF = TAR_SLOW[l]; }
       if (f === 'fire') { if (e.burn <= 0) e.burnT = 0.15; e.burn = FIRE.time; e.burnL = Math.max(e.burnL || 0, l); }
+      if (f === 'gas' && S.cd[here] <= 0) {
+        S.cd[here] = GAS.cd * cdMul(l); S.cdMax[here] = S.cd[here]; S.anim[here] = 0.4;
+        S.clouds.push({ x: cx + 0.5, y: cy + 0.5, t: 0, tick: 0, l });
+      }
       if (f === 'spikes' && S.cd[here] <= 0) {
         S.cd[here] = SPIKE.cd * cdMul(l); S.cdMax[here] = S.cd[here]; S.anim[here] = 0.35;
         for (const o of S.enemies) if (!o.dead && !o.kb && Math.floor(o.x) === cx && Math.floor(o.y) === cy) hurt(o, SPIKE.dmg * dmgMul(l), { color: '#ffffff' });
@@ -303,18 +310,29 @@ function update(dt) {
     if (!m || S.fcd[f] > 0) continue;
     const i = f >> 2, d = f & 3; if (!solid(i)) continue;
     const [dx, dy] = DIRS[d], wx = i % COLS + 0.5, wy = ((i / COLS) | 0) + 0.5, l = S.slvl[f];
-    const reach = m === 'darts' ? DART.range : 1.35;
+    const reach = m === 'darts' ? DART.range : m === 'zapper' ? 1.7 : 1.35;
     let best = null, bd = reach;
     for (const e of S.enemies) {
       if (e.dead || e.kb || (m === 'bounce' && e.k === 'boss')) continue;
       const rx = e.x - wx, ry = e.y - wy, along = rx * dx + ry * dy, perp = Math.abs(rx * dy - ry * dx);
-      if (along > 0.45 && along < bd && perp < 0.5) { bd = along; best = e; }
+      if (along > 0.45 && along < bd && perp < (m === 'zapper' ? 0.9 : 0.5)) { bd = along; best = e; }
     }
     if (!best) continue;
     // darts stop at walls in the way
     if (m === 'darts') { let blocked = false; for (let k = 1; k < Math.ceil(bd); k++) { const nx = (i % COLS) + dx * k, ny = ((i / COLS) | 0) + dy * k; if (!inB(nx, ny) || solid(idx(nx, ny))) blocked = true; } if (blocked) continue; }
-    S.fcd[f] = (m === 'darts' ? DART.cd : BOUNCE.cd) * cdMul(l); S.fcdMax[f] = S.fcd[f]; S.fanim[f] = 0.35;
-    if (m === 'darts') {
+    S.fcd[f] = (m === 'darts' ? DART.cd : m === 'zapper' ? ZAP.cd : BOUNCE.cd) * cdMul(l); S.fcdMax[f] = S.fcd[f]; S.fanim[f] = 0.35;
+    if (m === 'zapper') {
+      const hit = [best], pts = [[wx + dx * 0.5, wy + dy * 0.5], [best.x + best.ox, best.y + best.oy]];
+      let cur = best;
+      for (let j = 0; j < ZAP.jumps; j++) {
+        let nb = null, nd = ZAP.jump;
+        for (const o of S.enemies) { if (o.dead || hit.includes(o)) continue; const dd = Math.hypot(o.x - cur.x, o.y - cur.y); if (dd < nd) { nd = dd; nb = o; } }
+        if (!nb) break; hit.push(nb); pts.push([nb.x + nb.ox, nb.y + nb.oy]); cur = nb;
+      }
+      S.zaps.push({ pts, t: 0 });
+      for (const o of hit) { hurt(o, ZAP.dmg * dmgMul(l), { color: '#c9f2ff' }); o.slow = Math.max(o.slow, 0.3); o.slowF = Math.min(o.slowF || 1, 0.3); }
+      if (hit.length > 1 && !settings.tips.chain) { settings.tips.chain = 1; saveSettings(); toast(`⚡ <b>Chain zap!</b> The spark jumped to ${hit.length} monsters. Bunch them up in a break room!`, 3.5); }
+    } else if (m === 'darts') {
       S.shots.push({ x: wx + dx * 0.5, y: wy + dy * 0.5, e: best, a: Math.atan2(dy, dx), l });
     } else {
       knockAway(best, dx, dy, best.k === 'boulder' ? 1 : BOUNCE.push);
@@ -322,6 +340,28 @@ function update(dt) {
       if (!settings.tips.bounced) { settings.tips.bounced = 1; saveSettings(); toast('🌀 <b>Boing!</b> Knocked 2 squares away from the wall. Now it has to walk back over your traps!', 3.5); }
     }
   }
+  for (const z of S.zaps) z.t += dt;
+  S.zaps = S.zaps.filter(z => z.t < 0.25);
+  for (const c of S.clouds) {
+    c.t += dt; c.tick -= dt;
+    // Gas + Fire = BOOM: a cloud that touches a fire trap explodes
+    if (!c.boom) for (let yy = Math.floor(c.y - 1); yy <= Math.floor(c.y + 1); yy++) for (let xx = Math.floor(c.x - 1); xx <= Math.floor(c.x + 1); xx++) {
+      if (!c.boom && inB(xx, yy) && S.floor[idx(xx, yy)] === 'fire' && c.t > 0.3) c.boom = true;
+    }
+    if (c.boom) {
+      c.t = 99; S.shake = Math.max(S.shake, 0.35);
+      for (let k = 0; k < 18; k++) puffs.push({ x: c.x, y: c.y, vx: rnd(-4, 4), vy: rnd(-4, 3), t: 0, col: k % 2 ? '#ff8a1a' : '#ffe15a' });
+      addText(c.x, c.y - 0.6, 'BOOM!', false, '#ffb347');
+      for (const e of S.enemies) if (!e.dead && Math.hypot(e.x - c.x, e.y - c.y) < BOOM.r) hurt(e, BOOM.dmg * dmgMul(c.l), { color: '#ffb347', critChance: 0.25 });
+      if (!settings.tips.boom) { settings.tips.boom = 1; saveSettings(); toast('☁️🔥 <b>BOOM!</b> Gas next to fire explodes!', 3.5); }
+      continue;
+    }
+    if (c.tick <= 0) {
+      c.tick += GAS.tick;
+      for (const e of S.enemies) if (!e.dead && !e.kb && Math.hypot(e.x - c.x, e.y - c.y) < GAS.r) hurt(e, GAS.dmg * dmgMul(c.l), { color: '#b6ff6a', critChance: 0.06 });
+    }
+  }
+  S.clouds = S.clouds.filter(c => c.t < GAS.time);
   for (const s of S.shots) {
     if (s.e.dead) { s.done = true; continue; }
     const dx = s.e.x + s.e.ox - s.x, dy = s.e.y + s.e.oy - s.y, d = Math.hypot(dx, dy), sp = 10 * dt;
@@ -548,6 +588,10 @@ function drawFloorTrap(i) {
     ctx.fillStyle = 'rgba(255,255,255,.22)'; ctx.beginPath(); ctx.ellipse(x + cs * 0.38, y + cs * 0.4, cs * 0.12, cs * 0.06, -0.5, 0, 7); ctx.fill();
     const b = (S.t * 0.7 + i * 0.37) % 1; ctx.strokeStyle = `rgba(120,110,130,${0.6 - b * 0.6})`; ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.arc(x + cs * 0.6, y + cs * 0.55, cs * 0.05 + b * cs * 0.1, 0, 7); ctx.stroke();
+  } else if (f === 'gas') {
+    ctx.fillStyle = '#3d4a2e'; rr(x + cs * 0.12, y + cs * 0.12, cs * 0.76, cs * 0.76, cs * 0.2); ctx.fill();
+    ctx.fillStyle = '#7d9a3a'; ctx.beginPath(); ctx.arc(x + cs * 0.5, y + cs * 0.5, cs * 0.22, 0, 7); ctx.fill();
+    ctx.fillStyle = '#2a3320'; for (let k = 0; k < 6; k++) { const ang = k * Math.PI / 3 + S.t * 0.5; ctx.beginPath(); ctx.arc(x + cs * 0.5 + Math.cos(ang) * cs * 0.12, y + cs * 0.5 + Math.sin(ang) * cs * 0.12, cs * 0.035, 0, 7); ctx.fill(); }
   } else if (f === 'fire') {
     ctx.fillStyle = '#3c2a22'; rr(x + cs * 0.1, y + cs * 0.1, cs * 0.8, cs * 0.8, cs * 0.12); ctx.fill();
     ctx.strokeStyle = '#6e5244'; ctx.lineWidth = cs * 0.05;
@@ -598,6 +642,10 @@ function drawSides(i) {
       ctx.fillStyle = '#7a5a3a'; rr(cs * 0.3, -cs * 0.27, cs * 0.17, cs * 0.54, cs * 0.04); ctx.fill();
       ctx.fillStyle = a > 0.2 ? '#ffd25a' : '#111';
       for (const yy of [-0.16, 0, 0.16]) { ctx.beginPath(); ctx.arc(cs * 0.47, yy * cs, cs * 0.045, 0, 7); ctx.fill(); }
+    } else if (m === 'zapper') {
+      ctx.fillStyle = '#2a2f45'; rr(cs * 0.3, -cs * 0.28, cs * 0.18, cs * 0.56, cs * 0.05); ctx.fill();
+      ctx.strokeStyle = a > 0.1 ? '#ffffff' : '#7fdcff'; ctx.lineWidth = Math.max(1.5, cs * 0.05);
+      for (const yy of [-0.15, 0.15]) { ctx.beginPath(); ctx.moveTo(cs * 0.48, yy * cs); ctx.lineTo(cs * 0.58, yy * cs); ctx.stroke(); ctx.beginPath(); ctx.arc(cs * 0.6, yy * cs, cs * 0.05, 0, 7); ctx.fillStyle = a > 0.1 ? '#fff' : '#bfefff'; ctx.fill(); }
     } else if (m === 'bounce') {
       const out = a > 0 ? Math.sin(Math.min(1, (0.35 - a) / 0.1) * Math.PI / 2) * (a / 0.35) : 0;
       ctx.strokeStyle = '#bfefff'; ctx.lineWidth = Math.max(1.5, cs * 0.04); ctx.beginPath();
@@ -747,6 +795,22 @@ function draw() {
   for (let i = 0; i < N; i++) drawSides(i);
   drawPathMarks();
   for (const e of S.enemies) drawEnemy(e);
+  for (const c of S.clouds) {
+    const fade = c.t < 0.3 ? c.t / 0.3 : 1 - Math.max(0, c.t - GAS.time + 0.6) / 0.6;
+    for (let k = 0; k < 7; k++) {
+      const ang = k * 0.9 + c.t * 0.8, rr2 = GAS.r * cs * (0.35 + 0.25 * Math.sin(k * 2.1 + c.t * 2));
+      ctx.fillStyle = `rgba(150,210,70,${0.22 * fade})`; ctx.beginPath(); ctx.arc(c.x * cs + Math.cos(ang) * rr2 * 0.8, c.y * cs + Math.sin(ang) * rr2 * 0.8, GAS.r * cs * 0.45, 0, 7); ctx.fill();
+    }
+  }
+  for (const z of S.zaps) {
+    ctx.strokeStyle = `rgba(220,245,255,${1 - z.t / 0.25})`; ctx.lineWidth = Math.max(2, cs * 0.07); ctx.beginPath();
+    for (let j = 1; j < z.pts.length; j++) {
+      const [ax, ay] = z.pts[j - 1], [bx, by] = z.pts[j];
+      ctx.moveTo(ax * cs, ay * cs);
+      for (let k = 1; k <= 4; k++) { const q = k / 4; ctx.lineTo((ax + (bx - ax) * q) * cs + (k < 4 ? rnd(-0.12, 0.12) * cs : 0), (ay + (by - ay) * q) * cs + (k < 4 ? rnd(-0.12, 0.12) * cs : 0)); }
+    }
+    ctx.stroke();
+  }
   for (const s of S.shots) {
     ctx.save(); ctx.translate(s.x * cs, s.y * cs); ctx.rotate(s.a);
     ctx.strokeStyle = '#3a2410'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(-cs * 0.25, 0); ctx.lineTo(cs * 0.1, 0); ctx.stroke();
@@ -838,7 +902,7 @@ window.addEventListener('keydown', ev => {
   if (ev.key === 'Escape') { overlayOpen() ? (S.phase !== 'title' && closeOverlay()) : openMenu(); return; }
   if (overlayOpen()) return;
   const n = parseInt(ev.key, 10);
-  if (n >= 1 && n <= TOOL_ORDER.length) selectTool(TOOL_ORDER[n - 1]);
+  if (!isNaN(n)) { const k = n === 0 ? 10 : n; if (k <= TOOL_ORDER.length) selectTool(TOOL_ORDER[k - 1]); }
   if (ev.key === ' ') { ev.preventDefault(); startWave(); }
   if (ev.key === 'f' || ev.key === 'F') toggleSpeed();
 });
@@ -848,7 +912,7 @@ function buildTools() {
   const nav = $('tools'); nav.innerHTML = '';
   TOOL_ORDER.forEach((t, i) => {
     const b = document.createElement('button'); b.className = 'tool'; b.dataset.t = t;
-    b.innerHTML = `<span class="key">${i + 1}</span><span class="ic">${TOOLS[t].icon}</span><span class="nm">${TOOLS[t].name}</span><span class="cs"></span>`;
+    b.innerHTML = `<span class="key">${(i + 1) % 10}</span><span class="ic">${TOOLS[t].icon}</span><span class="nm">${TOOLS[t].name}</span><span class="cs"></span>`;
     b.onclick = () => selectTool(t);
     nav.appendChild(b);
   });
@@ -892,12 +956,13 @@ function rulesHtml() {
     <li>🧱 <b>Walls</b> change their path. If there is <b>any</b> open way, they take it, even a long one. Long path = more time in your traps.</li>
     <li>💥 If you close <b>every</b> way, they <b>bash through</b> your walls instead. The path line turns red where they will smash.</li>
     <li>🪨 <b>Rocks</b> are part of the map. Nothing gets through them, and they never break.</li>
-    <li>🔺 <b>Spikes</b> stab, ⚫ <b>Tar</b> slows, 🔥 <b>Fire</b> burns (double on tar!). 🌀 <b>Bounce</b> and 🎯 <b>Darts</b> go on the <b>side</b> of a wall or rock (tap near the side you want): Bounce knocks a monster 2 squares straight out (into a trap-filled break room?), Darts shoot straight out up to 2 squares.</li>
+    <li>🔺 <b>Spikes</b> stab, ⚫ <b>Tar</b> slows, 🔥 <b>Fire</b> burns (double on tar!). 🌀 <b>Bounce</b> and 🎯 <b>Darts</b> go on the <b>side</b> of a wall or rock (tap near the side you want): Bounce knocks a monster 2 squares straight out (into a trap-filled break room?), Darts shoot straight out up to 2 squares, ⚡ Zapper chains between monsters.</li>
+    <li>☁️ <b>Gas</b> puffs a poison cloud. Gas next to 🔥 Fire goes <b>BOOM</b>.</li>
     <li>⬆️ <b>Upgrade</b> a trap to Mk II and Mk III: more damage, faster reset. The blue ring on a trap shows its reset time.</li>
     <li>👊 Tap or click a monster during a wave to <b>bonk</b> it.</li>
     <li><span class="crit">123!</span> Big orange numbers are <b>critical hits</b>: double damage.</li>
     <li>🪨 Defeated monsters drop <b>materials</b>. You also get a bonus for each wave you clear.</li>
-    <li>⌨️ Keys: 1-8 pick a tool, Space starts the wave, F changes speed, right-click removes.</li>
+    <li>⌨️ Keys: 1-9 and 0 pick a tool, Space starts the wave, F changes speed, right-click removes.</li>
   </ul>`;
 }
 function showTitle() {
@@ -1020,6 +1085,8 @@ function coachEvent(ev, d = {}) {
     const tips = [];
     if (d.unlocked.includes('fire')) tips.push(`🔥 <b>New trap: Fire!</b> It sets monsters on fire for a few seconds. Put it <b>right after tar</b> on the path: tar-soaked monsters burn <b>double</b>!`);
     if (d.unlocked.includes('bounce')) tips.push(`🌀 <b>New trap: Bounce!</b> Tap the <b>side of a wall or rock</b> that faces the path. It knocks a monster <b>2 squares straight out</b> from the wall. Try aiming it into a side pocket full of traps, a <b>break room</b>, then they have to walk back out! The blue ring shows when it is ready.`);
+    if (d.unlocked.includes('zapper')) tips.push(`⚡ <b>New trap: Zapper!</b> Put it on the <b>side of a wall</b>. It zaps a monster in front and the spark <b>jumps to 3 more</b> nearby. Great in a break room!`);
+    if (d.unlocked.includes('gas')) tips.push(`☁️ <b>New trap: Gas!</b> A floor trap that puffs a poison cloud over the squares around it. Put it next to <b>Fire</b> for a big <b>BOOM</b>!`);
     if (d.unlocked.includes('darts')) tips.push(`🎯 <b>New trap: Darts!</b> Put it <b>on the side of a wall or rock</b> facing the path. It shoots darts straight out at monsters up to 2 squares away.`);
     if (d.next === 2 && !settings.tips.upgradeTip) { settings.tips.upgradeTip = 1; saveSettings(); tips.push(`⬆️ <b>Upgrade</b> any trap: pick ⬆️ and tap the trap. Mk II and Mk III hit harder and reset faster.`); }
     if (gatesFor(d.next).length > gatesFor(d.next - 1).length) tips.push(`⚠️ Next wave, monsters come from <b>${gatesFor(d.next).length} gates</b>. Tip: steer them all into one long <b>path of doom</b>!`);
