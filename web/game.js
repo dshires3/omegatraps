@@ -275,6 +275,7 @@ function puff(x, y, col) { for (let i = 0; i < 8; i++) puffs.push({ x, y, vx: rn
 // ---------- update ----------
 function update(dt) {
   S.t += dt;
+  heroUpdate(dt);
   if (flowDirty) { computeFlow(); for (const e of S.enemies) retarget(e); }
   S.bonkCd = Math.max(0, S.bonkCd - dt);
   S.shake = Math.max(0, S.shake - dt);
@@ -387,7 +388,7 @@ function update(dt) {
     }
   }
   for (const w of S.swings) w.t += dt;
-  S.swings = S.swings.filter(w => w.t < 0.3);
+  S.swings = S.swings.filter(w => w.t < (w.w === 'frost' || w.w === 'web' ? 0.6 : 0.3));
   for (const z of S.zaps) z.t += dt;
   S.zaps = S.zaps.filter(z => z.t < 0.25);
   for (const c of S.clouds) {
@@ -861,7 +862,10 @@ function drawText(t) {
 }
 let hover = null;
 function draw() {
+  updateCam();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (cam.z !== 1) { ctx.fillStyle = '#142018'; ctx.fillRect(0, 0, COLS * cs, ROWS * cs); }
+  ctx.setTransform(dpr * cam.z, 0, 0, dpr * cam.z, -cam.x * dpr * cam.z, -cam.y * dpr * cam.z);
   if (S.shake > 0) ctx.translate(rnd(-1, 1) * S.shake * 14, rnd(-1, 1) * S.shake * 14);
   drawGrass();
   for (let i = 0; i < N; i++) drawFloorTrap(i);
@@ -878,6 +882,7 @@ function draw() {
   for (let i = 0; i < N; i++) drawSides(i);
   drawPathMarks();
   for (const e of S.enemies) drawEnemy(e);
+  drawHero();
   for (const c of S.clouds) {
     const fade = c.t < 0.3 ? c.t / 0.3 : 1 - Math.max(0, c.t - GAS.time + 0.6) / 0.6;
     for (let k = 0; k < 7; k++) {
@@ -897,7 +902,13 @@ function draw() {
   for (const w of S.swings) {
     const p = w.t / 0.3;
     ctx.save(); ctx.translate(w.x * cs, w.y * cs);
-    if (w.w === 'staff') {
+    if (w.w === 'mark') { ctx.strokeStyle = `rgba(255,255,255,${1 - p})`; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, 0, cs * (0.1 + p * 0.25), 0, 7); ctx.stroke(); }
+    else if (w.w === 'whirl' || w.w === 'slam' || w.w === 'frost') {
+      const col = w.w === 'frost' ? '160,230,255' : w.w === 'slam' ? '255,210,120' : '255,255,255', R = w.w === 'whirl' ? 1.6 : w.w === 'slam' ? 2 : 2.2;
+      ctx.strokeStyle = `rgba(${col},${1 - p})`; ctx.lineWidth = cs * 0.12; ctx.beginPath(); ctx.arc(0, 0, cs * R * Math.min(1, p * 2), 0, 7); ctx.stroke();
+      if (w.w === 'frost') { ctx.fillStyle = `rgba(${col},${0.25 * (1 - p)})`; ctx.fill(); }
+    } else if (w.w === 'web') { ctx.strokeStyle = `rgba(230,230,230,${1 - p * 0.7})`; ctx.lineWidth = 1.5; for (let k = 0; k < 6; k++) { ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(Math.cos(k) * cs * 1.5, Math.sin(k) * cs * 1.5); ctx.stroke(); } ctx.beginPath(); ctx.arc(0, 0, cs * 0.8, 0, 7); ctx.stroke(); }
+    else if (w.w === 'staff') {
       ctx.globalAlpha = 1 - p; ctx.fillStyle = '#ff8a1a'; ctx.beginPath(); ctx.arc(0, 0, cs * 0.95 * Math.min(1, p * 2.5), 0, 7); ctx.fill();
       ctx.fillStyle = '#ffe15a'; ctx.beginPath(); ctx.arc(0, 0, cs * 0.5 * Math.min(1, p * 2.5), 0, 7); ctx.fill();
     } else if (w.w !== 'sling') {
@@ -906,12 +917,13 @@ function draw() {
       ctx.globalAlpha = p > 0.7 ? 1 - (p - 0.7) / 0.3 : 1;
       if (w.r) { ctx.shadowColor = RARITY[w.r].col; ctx.shadowBlur = 12; }
       ctx.font = `${cs * (w.w === 'mace' ? 0.95 : 0.8)}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(WEAPONS[w.w].icon, cs * 0.25, -cs * 0.45);
+      ctx.fillText(w.icon || WEAPONS[w.w].icon, cs * 0.25, -cs * 0.45);
       if (p > 0.35 && p < 0.6) { ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, 0, cs * 0.6, -2.2, -0.6); ctx.stroke(); }
     }
     ctx.restore();
   }
   for (const s of S.shots) {
+    if (s.magic) { ctx.fillStyle = '#c9a3ff'; ctx.shadowColor = '#a070ff'; ctx.shadowBlur = 10; ctx.beginPath(); ctx.arc(s.x * cs, s.y * cs, cs * 0.12, 0, 7); ctx.fill(); ctx.shadowBlur = 0; continue; }
     ctx.save(); ctx.translate(s.x * cs, s.y * cs); ctx.rotate(s.a);
     ctx.strokeStyle = '#3a2410'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(-cs * 0.25, 0); ctx.lineTo(cs * 0.1, 0); ctx.stroke();
     ctx.fillStyle = '#ddd'; ctx.beginPath(); ctx.moveTo(cs * 0.18, 0); ctx.lineTo(cs * 0.06, -cs * 0.06); ctx.lineTo(cs * 0.06, cs * 0.06); ctx.fill();
@@ -926,7 +938,7 @@ function draw() {
     if (d.t < 0.6) { ctx.font = `bold ${Math.max(11, cs * 0.32)}px "Trebuchet MS", Roboto, sans-serif`; ctx.lineWidth = 3; ctx.strokeStyle = '#123'; ctx.strokeText('+' + d.v, d.x * cs + cs * 0.35, d.y * cs - b - cs * 0.25); ctx.fillStyle = d.type === 'crystal' ? '#e3b5ff' : d.type === 'iron' ? '#cfe3ff' : '#9dff7a'; ctx.fillText('+' + d.v, d.x * cs + cs * 0.35, d.y * cs - b - cs * 0.25); }
   }
   // hover ghost
-  if (hover && !overlayOpen()) {
+  if (hover && !overlayOpen() && !heroView) {
     const [hx, hy] = hover, why = canPlace(tool, hx, hy);
     ctx.strokeStyle = why ? 'rgba(255,80,80,.9)' : 'rgba(140,255,140,.95)'; ctx.lineWidth = 2.5; ctx.strokeRect(hx * cs + 1.5, hy * cs + 1.5, cs - 3, cs - 3);
     if (tool === 'upgrade') { const tr = trapAt(idx(hx, hy)); if (tr) {
@@ -943,6 +955,8 @@ function draw() {
     } else if (!why && tool !== 'sell' && tool !== 'upgrade') { ctx.globalAlpha = 0.6; ctx.font = `${cs * 0.55}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(TOOLS[tool].icon, (hx + 0.5) * cs, (hy + 0.5) * cs); ctx.globalAlpha = 1; }
   }
   for (const t of S.texts) drawText(t);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  heroHud();
   if (bannerState && bannerState.t < 2.2) {
     const b = bannerState, p = b.t / 2.2;
     ctx.save(); ctx.globalAlpha = p > 0.75 ? 1 - (p - 0.75) / 0.25 : Math.min(1, p * 8);
@@ -960,7 +974,8 @@ function banner(txt, col) { bannerState = { txt, col, t: 0 }; }
 let tool = 'wall', dragging = false, lastCell = null;
 function cellAt(ev) {
   const r = cv.getBoundingClientRect();
-  return [Math.floor((ev.clientX - r.left) / cs), Math.floor((ev.clientY - r.top) / cs), (ev.clientX - r.left) / cs, (ev.clientY - r.top) / cs];
+  const fx = ((ev.clientX - r.left) / cam.z + cam.x) / cs, fy = ((ev.clientY - r.top) / cam.z + cam.y) / cs;
+  return [Math.floor(fx), Math.floor(fy), fx, fy];
 }
 function weaponPower() { const w = S.weapons[S.weapon]; return dmgMul(w.l) * rarMul(w.r); }
 function tryBonk(fx, fy) {
@@ -1000,6 +1015,7 @@ cv.addEventListener('pointerdown', ev => {
   ev.preventDefault();
   const [x, y, fx, fy] = cellAt(ev);
   aim = [fx - x, fy - y];
+  if (heroView) { heroTap(fx, fy); return; }
   if (ev.button === 2) { place('sell', x, y); return; }
   if (tryBonk(fx, fy)) return;
   if (tool === 'upgrade') { openUp(x, y); return; }
@@ -1020,10 +1036,20 @@ const endDrag = () => { dragging = false; lastCell = null; };
 cv.addEventListener('pointerup', endDrag); cv.addEventListener('pointercancel', endDrag);
 cv.addEventListener('pointerleave', () => { hover = null; });
 cv.addEventListener('contextmenu', ev => ev.preventDefault());
+window.addEventListener('keyup', ev => {
+  const mv = { w: 'up', arrowup: 'up', s: 'down', arrowdown: 'down', a: 'left', arrowleft: 'left', d: 'right', arrowright: 'right' }[ev.key.toLowerCase()];
+  if (mv) keys[mv] = false;
+});
+window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
 window.addEventListener('keydown', ev => {
+  const mv = { w: 'up', arrowup: 'up', s: 'down', arrowdown: 'down', a: 'left', arrowleft: 'left', d: 'right', arrowright: 'right' }[ev.key.toLowerCase()];
+  if (mv && heroView && !overlayOpen()) { keys[mv] = true; ev.preventDefault(); return; }
+  if ((ev.key === 'h' || ev.key === 'H') && !overlayOpen()) { toggleHero(); return; }
+  if (heroView && !overlayOpen() && (ev.key === 'q' || ev.key === 'Q')) { cast('q'); return; }
+  if (heroView && !overlayOpen() && (ev.key === 'e' || ev.key === 'E')) { cast('e'); return; }
   if (ev.key === 'Escape') { overlayOpen() ? (S.phase !== 'title' && closeOverlay()) : openMenu(); return; }
   if (overlayOpen()) return;
-  const n = parseInt(ev.key, 10);
+  const n = heroView ? NaN : parseInt(ev.key, 10);
   if (!isNaN(n)) { const k = n === 0 ? 10 : n; if (k <= TOOL_ORDER.length) selectTool(TOOL_ORDER[k - 1]); }
   if (ev.key === ' ') { ev.preventDefault(); startWave(); }
   if (ev.key === 'f' || ev.key === 'F') toggleSpeed();
@@ -1076,6 +1102,7 @@ function renderUp() {
   $('upRar').onclick = () => { aim = upAt.aim; rarityUp(trapAt(idx(upAt.x, upAt.y))); renderUp(); };
 }
 function selectTool(t) {
+  if (heroView) toggleHero(false); // picking a build tool goes back to sky view
   if (t !== 'upgrade') closeUp();
   if (!unlocked(t)) { toast(`${TOOLS[t].icon} ${TOOLS[t].name} unlocks at wave ${TOOLS[t].unlock}`, 1.8); return; }
   tool = t; coachEvent('tool', { t }); refreshUI();
@@ -1092,6 +1119,7 @@ function refreshUI() {
   bs.classList.toggle('pulse', S.phase === 'build' && coach.want === 'go');
   $('btnSpeed').textContent = `⏩ ${settings.speed}x`;
   $('btnArmory').textContent = `${WEAPONS[S.weapon].icon} Armory`;
+  $('btnHero').textContent = heroView ? '🗺️ Sky view' : `${settings.heroCls ? HEROES[settings.heroCls].icon : '🦸'} Hero view`;
   for (const b of document.querySelectorAll('.tool')) {
     const t = b.dataset.t;
     b.classList.toggle('sel', t === tool);
@@ -1121,11 +1149,12 @@ function rulesHtml() {
     <li>🔺 <b>Spikes</b> stab, ⚫ <b>Tar</b> slows, 🔥 <b>Fire</b> burns (double on tar!). 🌀 <b>Bounce</b> and 🎯 <b>Darts</b> go on the <b>side</b> of a wall or rock (tap near the side you want): Bounce knocks a monster 2 squares straight out (into a trap-filled break room?), Darts shoot straight out up to 2 squares, ⚡ Zapper chains between monsters.</li>
     <li>☁️ <b>Gas</b> puffs a poison cloud. Gas next to 🔥 Fire goes <b>BOOM</b>.</li>
     <li>⬆️ <b>Upgrade</b> a trap to Mk II and Mk III: more damage, faster reset. The blue ring on a trap shows its reset time.</li>
-    <li>👊 Tap or click a monster during a wave to hit it with your weapon. Buy and upgrade weapons in the ⚔️ <b>Armory</b>: Club, Sword, Mace, Bow, Wizard Staff.</li>
+    <li>🦸 <b>Hero view</b> (H): walk your Warrior, Archer or Wizard around with WASD or arrows, or tap where to go. Your hero attacks on its own; Q and E cast spells. Go back to sky view to build.</li>
+    <li>👊 In sky view, tap or click a monster during a wave to hit it with your weapon. Buy and upgrade weapons in the ⚔️ <b>Armory</b>: Club, Sword, Mace, Bow, Wizard Staff.</li>
     <li><span class="crit">123!</span> Big orange numbers are <b>critical hits</b>: double damage.</li>
     <li>🪨 Every monster drops <b>stone</b> (walls, traps, Mk upgrades). Tougher ones also drop 🔩 <b>iron</b> and 💎 <b>crystals</b> for <b>rarity</b> upgrades: Common, <span style="color:#16a34a">Uncommon</span>, <span style="color:#2563eb">Rare</span>, <span style="color:#9333ea">Epic</span>, <span style="color:#ea580c">Legendary</span>, <span style="color:#ca8a04">Mythic</span>.</li>
     <li>🏰 Your Keep's <b>storage</b> gives you some free walls and traps at the start (they say <b>free</b> on the button).</li>
-    <li>⌨️ Keys: 1-9 and 0 pick a tool, Space starts the wave, F changes speed, A opens the Armory, right-click removes.</li>
+    <li>⌨️ Keys: 1-9 and 0 pick a tool, Space starts the wave, F changes speed, A opens the Armory, H switches hero view, right-click removes.</li>
   </ul>`;
 }
 function showTitle() {
@@ -1141,7 +1170,7 @@ function showTitle() {
     <p class="sub"><label><input type="checkbox" id="tGuide" ${settings.guide ? 'checked' : ''}> Show the step-by-step guide</label></p>
     <p class="sub">Preview build ${CFG.build}. Saves on this device only. No sign-in.</p>`);
   $('tGuide').onchange = e => { settings.guide = e.target.checked; saveSettings(); };
-  if (cont) $('tContinue').onclick = () => { loadGame(); flowDirty = true; closeOverlay(); coachStart(true); refreshUI(); };
+  if (cont) $('tContinue').onclick = () => { loadGame(); flowDirty = true; closeOverlay(); toggleHero(false); coachStart(true); refreshUI(); };
   $('tNew').onclick = () => { if (cont && !confirmNew()) return; newGame(); };
 }
 let confirmArmed = false;
@@ -1149,7 +1178,7 @@ function confirmNew() { if (confirmArmed) return true; confirmArmed = true; $('t
 function newGame() {
   S = freshState(); flowDirty = true; tool = 'wall';
   try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
-  closeOverlay(); confirmArmed = false;
+  closeOverlay(); confirmArmed = false; toggleHero(false);
   coachStart(false); refreshUI();
 }
 function costText(c) { return [c.stone ? `${c.stone} 🪨` : '', c.iron ? `${c.iron} 🔩` : '', c.crystal ? `${c.crystal} 💎` : ''].filter(Boolean).join(' + '); }
@@ -1296,6 +1325,179 @@ function coachEvent(ev, d = {}) {
 }
 function countWalls() { let c = 0; for (let i = 0; i < N; i++) if (S.wall[i] > 0) c++; return c; }
 
+
+// ---------- hero mode (0.7) ----------
+// Close-up camera that follows your hero. Walk with WASD/arrows or tap where to go. The hero auto-attacks
+// the nearest monster in range and has 2 spells (Q and E). Armory upgrades multiply hero damage too.
+const HEROES = {
+  warrior: { name: 'Warrior', icon: '🛡️', col: '#c0392b', weap: '🗡️', hp: 140, spd: 3.0, range: 1.0, dmg: 9, cd: 0.5,
+    q: { name: 'Whirlwind', icon: '🌪️', cd: 6, tip: 'Spin and hit every monster around you.' },
+    e: { name: 'Ground Slam', icon: '💥', cd: 10, tip: 'Stun every monster near you for 1.5 seconds.' } },
+  archer: { name: 'Archer', icon: '🏹', col: '#2e8b57', weap: '🏹', hp: 100, spd: 3.4, range: 3.6, dmg: 5, cd: 0.45,
+    q: { name: 'Volley', icon: '🎆', cd: 6, tip: 'Arrows hit the 6 closest monsters.' },
+    e: { name: 'Sticky Arrow', icon: '🕸️', cd: 9, tip: 'Slows every monster near the closest one for 4 seconds.' } },
+  wizard: { name: 'Wizard', icon: '🧙', col: '#6c3fc4', weap: '🪄', hp: 90, spd: 3.0, range: 3.0, dmg: 6, cd: 0.7,
+    q: { name: 'Fireball', icon: '☄️', cd: 7, tip: 'Big blast at the closest monster: hits everything nearby.' },
+    e: { name: 'Frost Nova', icon: '❄️', cd: 10, tip: 'Freezes every monster near you for 2 seconds.' } },
+};
+let heroView = false;
+const cam = { z: 1, x: 0, y: 0 };
+const keys = {};
+function heroPower() { return weaponPower(); }
+function newHero(cls) {
+  const H = HEROES[cls];
+  return { cls, x: BX + 0.5, y: BY + 1.6, hp: H.hp, max: H.hp, down: 0, cd: 0, q: 0, e: 0, path: [], face: [0, 1], swing: 0, hurtT: 0 };
+}
+function toggleHero(force) {
+  const want = force !== undefined ? force : !heroView;
+  if (want && !settings.heroCls) { pickHero(); return; }
+  heroView = want;
+  if (heroView && !S.hero) S.hero = newHero(settings.heroCls);
+  closeUp(); hover = null;
+  $('heroBar').classList.toggle('hidden', !heroView);
+  $('tools').classList.toggle('dim', heroView);
+  if (heroView && !settings.tips.heroHelp) { settings.tips.heroHelp = 1; saveSettings(); toast(`🦸 <b>Hero view!</b> Walk with <b>WASD</b> or arrows, or <b>tap where to go</b>. You attack on your own. Spells: <b>Q</b> and <b>E</b>. <b>H</b> = back to sky view to build.`, 6); }
+  refreshUI();
+}
+function pickHero() {
+  const cards = Object.entries(HEROES).map(([id, H]) => `<button class="heroPick" data-h="${id}" style="border-color:${H.col}">
+    <span class="big">${H.icon}</span><b>${H.name}</b><small>${id === 'warrior' ? 'Tough, hits up close' : id === 'archer' ? 'Fast, shoots from far away' : 'Magic blasts and freezing'}</small>
+    <small>Q: ${H.q.icon} ${H.q.name}<br>E: ${H.e.icon} ${H.e.name}</small></button>`).join('');
+  openOverlay(`<h2>🦸 Pick your hero</h2><p>Your hero runs around the map and fights during waves. You can change heroes between waves.</p><div class="heroRow">${cards}</div>
+    <p class="sub">Your Armory upgrades make your hero stronger too.</p><div class="row"><button id="hpCancel" class="ghost">Not now</button></div>`);
+  $('panel').classList.add('wide');
+  for (const b of document.querySelectorAll('.heroPick')) b.onclick = () => {
+    settings.heroCls = b.dataset.h; saveSettings(); S.hero = newHero(settings.heroCls);
+    $('panel').classList.remove('wide'); closeOverlay(); saveGameSoon(); buildHeroBar(); toggleHero(true);
+  };
+  $('hpCancel').onclick = () => { $('panel').classList.remove('wide'); closeOverlay(); };
+}
+function buildHeroBar() {
+  if (!settings.heroCls) return;
+  const H = HEROES[settings.heroCls];
+  $('heroBar').innerHTML = `<div class="hName">${H.icon} ${H.name}<div class="hHp"><div id="hHpFill"></div></div></div>
+    <button id="spQ" class="spell" title="${H.q.tip}"><span class="ic">${H.q.icon}</span><span>Q ${H.q.name}</span><div class="cdFill" id="cdQ"></div></button>
+    <button id="spE" class="spell" title="${H.e.tip}"><span class="ic">${H.e.icon}</span><span>E ${H.e.name}</span><div class="cdFill" id="cdE"></div></button>
+    <button id="spSwap" class="small" title="Change hero (between waves)">🔄</button>`;
+  $('spQ').onclick = () => cast('q'); $('spE').onclick = () => cast('e');
+  $('spSwap').onclick = () => { if (S.phase === 'wave') { toast('Change heroes between waves', 1.6); return; } heroView = false; pickHero(); };
+}
+function heroWalkable(x, y) { return inB(x, y) && !solid(idx(x, y)); }
+function heroFree(px, py) { // hero is a small circle: check the squares its corners touch
+  const r = 0.28;
+  for (const [ox, oy] of [[-r, -r], [r, -r], [-r, r], [r, r]]) if (!heroWalkable(Math.floor(px + ox), Math.floor(py + oy))) return false;
+  return true;
+}
+function heroPathTo(tx, ty) { // BFS over open squares
+  const h = S.hero, sx = Math.floor(h.x), sy = Math.floor(h.y);
+  if (!heroWalkable(tx, ty)) return [];
+  const prev = new Int32Array(N).fill(-1), q = [idx(sx, sy)]; prev[q[0]] = q[0];
+  while (q.length) {
+    const c = q.shift(); if (c === idx(tx, ty)) break;
+    const x = c % COLS, y = (c / COLS) | 0;
+    for (const [dx, dy] of DIRS) { const nx = x + dx, ny = y + dy; if (!heroWalkable(nx, ny)) continue; const n = idx(nx, ny); if (prev[n] < 0) { prev[n] = c; q.push(n); } }
+  }
+  if (prev[idx(tx, ty)] < 0) return [];
+  const out = []; for (let c = idx(tx, ty); c !== idx(sx, sy); c = prev[c]) out.push([c % COLS + 0.5, ((c / COLS) | 0) + 0.5]);
+  return out.reverse();
+}
+function heroTap(fx, fy) {
+  const h = S.hero; if (!h || h.down > 0) return;
+  h.path = heroPathTo(Math.floor(fx), Math.floor(fy));
+  if (h.path.length) h.path[h.path.length - 1] = [fx, fy];
+  S.swings.push({ w: 'mark', x: fx, y: fy, t: 0, r: 0 });
+}
+function nearestEnemy(x, y, range) { let best = null, bd = range; for (const e of S.enemies) { if (e.dead) continue; const d = Math.hypot(e.x - x, e.y - y); if (d < bd) { bd = d; best = e; } } return best; }
+function cast(which) {
+  const h = S.hero; if (!heroView || !h || h.down > 0) return;
+  if (h[which] > 0) { toast(`${HEROES[h.cls][which].name} is recharging`, 1); return; }
+  const H = HEROES[h.cls], pw = heroPower(), sp = H[which];
+  let used = true;
+  if (h.cls === 'warrior' && which === 'q') {
+    for (const e of S.enemies) if (!e.dead && Math.hypot(e.x - h.x, e.y - h.y) < 1.6) hurt(e, 16 * pw, { critChance: 0.25, color: '#ffd0d0' });
+    S.swings.push({ w: 'whirl', x: h.x, y: h.y, t: 0, r: 0 });
+  } else if (h.cls === 'warrior') {
+    for (const e of S.enemies) if (!e.dead && Math.hypot(e.x - h.x, e.y - h.y) < 2) { e.stun = Math.max(e.stun || 0, e.k === 'boss' ? 0.7 : 1.5); hurt(e, 6 * pw, { color: '#ffd0d0' }); }
+    S.swings.push({ w: 'slam', x: h.x, y: h.y, t: 0, r: 0 }); S.shake = 0.3;
+  } else if (h.cls === 'archer' && which === 'q') {
+    const list = S.enemies.filter(e => !e.dead).sort((a, b) => Math.hypot(a.x - h.x, a.y - h.y) - Math.hypot(b.x - h.x, b.y - h.y)).slice(0, 6).filter(e => Math.hypot(e.x - h.x, e.y - h.y) < 5);
+    if (!list.length) used = false;
+    for (const e of list) S.shots.push({ x: h.x, y: h.y, e, a: 0, m: pw, sling: true, dmg: 9, crit: 0.25 });
+  } else if (h.cls === 'archer') {
+    const t = nearestEnemy(h.x, h.y, 5); if (!t) used = false;
+    else { for (const e of S.enemies) if (!e.dead && Math.hypot(e.x - t.x, e.y - t.y) < 1.6) { e.slow = 4; e.slowF = 0.35; } S.swings.push({ w: 'web', x: t.x, y: t.y, t: 0, r: 0 }); hurt(t, 5 * pw, { color: '#e8f4ff' }); }
+  } else if (h.cls === 'wizard' && which === 'q') {
+    const t = nearestEnemy(h.x, h.y, 5); if (!t) used = false;
+    else { for (const e of S.enemies) if (!e.dead && Math.hypot(e.x - t.x, e.y - t.y) < 1.4) hurt(e, 22 * pw, { critChance: 0.2, color: '#ffb347' });
+      S.swings.push({ w: 'staff', x: t.x, y: t.y, t: 0, r: 0 }); S.shake = 0.25;
+      for (let k = 0; k < 14; k++) puffs.push({ x: t.x, y: t.y, vx: rnd(-3, 3), vy: rnd(-3, 2), t: 0, col: k % 2 ? '#ff8a1a' : '#ffe15a' }); }
+  } else {
+    for (const e of S.enemies) if (!e.dead && Math.hypot(e.x - h.x, e.y - h.y) < 2.2) { e.stun = Math.max(e.stun || 0, e.k === 'boss' ? 0.8 : 2); hurt(e, 4 * pw, { color: '#bfefff' }); }
+    S.swings.push({ w: 'frost', x: h.x, y: h.y, t: 0, r: 0 });
+  }
+  if (!used) { toast('No monster close enough', 1); return; }
+  h[which] = sp.cd;
+}
+function heroUpdate(dt) {
+  const h = S.hero; if (!h) return;
+  const H = HEROES[h.cls];
+  h.cd = Math.max(0, h.cd - dt); h.q = Math.max(0, h.q - dt); h.e = Math.max(0, h.e - dt); h.swing = Math.max(0, h.swing - dt); h.hurtT = Math.max(0, h.hurtT - dt);
+  if (h.down > 0) { h.down -= dt; if (h.down <= 0) { Object.assign(h, { x: BX + 0.5, y: BY + 1.6, hp: h.max, path: [] }); toast(`${H.icon} Your ${H.name} is back!`, 1.5); } return; }
+  // walking: keys first, else follow the tap path
+  let mx = (keys.right ? 1 : 0) - (keys.left ? 1 : 0), my = (keys.down ? 1 : 0) - (keys.up ? 1 : 0);
+  if (heroView && (mx || my)) h.path = [];
+  else { mx = 0; my = 0; if (h.path.length) { const [px, py] = h.path[0], dx = px - h.x, dy = py - h.y, d = Math.hypot(dx, dy); if (d < 0.12) h.path.shift(); else { mx = dx / d; my = dy / d; } } }
+  if (mx || my) {
+    const l = Math.hypot(mx, my), sp = H.spd * dt; mx /= l; my /= l; h.face = [mx, my];
+    if (heroFree(h.x + mx * sp, h.y)) h.x += mx * sp;
+    if (heroFree(h.x, h.y + my * sp)) h.y += my * sp;
+  }
+  // auto attack
+  if (h.cd <= 0) {
+    const t = nearestEnemy(h.x, h.y, H.range);
+    if (t) {
+      h.cd = H.cd; h.swing = 0.2; h.face = [t.x - h.x, t.y - h.y];
+      if (h.cls === 'warrior') { hurt(t, H.dmg * heroPower(), { critChance: 0.2, color: '#ffd0d0' }); S.swings.push({ w: 'hero', icon: H.weap, x: t.x + t.ox, y: t.y + t.oy, t: 0, r: S.weapons[S.weapon].r }); }
+      else S.shots.push({ x: h.x, y: h.y, e: t, a: 0, m: heroPower(), sling: true, dmg: H.dmg, crit: 0.2, magic: h.cls === 'wizard' });
+    }
+  }
+  // monsters touching the hero hurt it
+  let touching = 0;
+  for (const e of S.enemies) if (!e.dead && Math.hypot(e.x - h.x, e.y - h.y) < 0.55) touching += e.k === 'boss' ? 25 : e.k === 'boulder' ? 10 : 5;
+  if (touching) { h.hp -= touching * dt; h.hurtT = 0.15; } else if (h.hp < h.max) h.hp = Math.min(h.max, h.hp + 4 * dt);
+  if (h.hp <= 0) { h.down = 5; h.path = []; addText(h.x, h.y - 0.5, 'Knocked out!', false, '#ff8a8a'); toast(`😵 Your ${H.name} was knocked out. Back in 5 seconds at the Keep.`, 3); }
+}
+function updateCam() {
+  if (!heroView || !S.hero) { cam.z = 1; cam.x = 0; cam.y = 0; return; }
+  cam.z = Math.max(1.6, Math.min(3, 64 / cs));
+  const vw = COLS * cs / cam.z, vh = ROWS * cs / cam.z;
+  cam.x = Math.max(0, Math.min(COLS * cs - vw, S.hero.x * cs - vw / 2));
+  cam.y = Math.max(0, Math.min(ROWS * cs - vh, S.hero.y * cs - vh / 2));
+}
+function drawHero() {
+  const h = S.hero; if (!h) return;
+  const H = HEROES[h.cls], px = h.x * cs, py = h.y * cs, r = cs * 0.3;
+  if (h.down > 0) { ctx.globalAlpha = 0.4; }
+  ctx.fillStyle = 'rgba(0,0,0,.3)'; ctx.beginPath(); ctx.ellipse(px, py + r * 0.85, r, r * 0.35, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = h.hurtT > 0 ? '#fff' : H.col; ctx.beginPath(); ctx.arc(px, py, r, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#ffe9a8'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.font = `${r * 1.2}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(H.icon, px, py);
+  // weapon in hand, pointing where it faces
+  const ang = Math.atan2(h.face[1], h.face[0]) + (h.swing > 0 ? (h.swing / 0.2 - 0.5) * 1.6 : 0);
+  ctx.save(); ctx.translate(px + Math.cos(ang) * r * 1.1, py + Math.sin(ang) * r * 1.1); ctx.font = `${r * 1.1}px sans-serif`; ctx.fillText(H.weap, 0, 0); ctx.restore();
+  ctx.globalAlpha = 1;
+  bar(px - r, py - r - cs * 0.2, r * 2, h.hp / h.max, '#7cf07c');
+  if (h.down > 0) { ctx.font = `bold ${cs * 0.3}px "Trebuchet MS", sans-serif`; ctx.fillStyle = '#fff'; ctx.fillText(`${Math.ceil(h.down)}`, px, py - r - cs * 0.45); }
+  for (const [qx, qy] of h.path.slice(-1)) { ctx.strokeStyle = 'rgba(255,255,255,.6)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(qx * cs, qy * cs, cs * 0.15, 0, 7); ctx.stroke(); }
+}
+function heroHud() {
+  const h = S.hero; if (!heroView || !h) return;
+  const H = HEROES[h.cls];
+  $('hHpFill').style.width = Math.max(0, 100 * h.hp / h.max) + '%';
+  $('cdQ').style.height = (100 * h.q / H.q.cd) + '%';
+  $('cdE').style.height = (100 * h.e / H.e.cd) + '%';
+}
+
 // ---------- main loop ----------
 let last = performance.now();
 function frame(now) {
@@ -1311,9 +1513,11 @@ $('btnStart').onclick = startWave;
 $('btnSpeed').onclick = toggleSpeed;
 $('btnMenu').onclick = openMenu;
 $('btnArmory').onclick = openArmory;
+$('btnHero').onclick = () => toggleHero();
 $('gameName').textContent = CFG.name; document.title = CFG.name;
 window.addEventListener('resize', resize);
-loadSettings(); buildTools(); resize();
+if (window.ResizeObserver) new ResizeObserver(() => resize()).observe($('stage'));
+loadSettings(); buildTools(); resize(); buildHeroBar();
 S = freshState(); computeFlow(); showTitle(); refreshUI();
 document.fonts && document.fonts.load('20px Bangers').catch(() => {});
 requestAnimationFrame(frame);
