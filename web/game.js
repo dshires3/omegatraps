@@ -32,7 +32,7 @@ const TOOLS = {
   darts:  { name: 'Darts',      icon: '🎯', cost: 25, unlock: 4, mount: true, tip: 'Goes on the SIDE of a wall or rock. Shoots darts straight out at monsters up to 2 squares away.' },
   zapper: { name: 'Zapper',     icon: '⚡', cost: 35, unlock: 5, mount: true, tip: 'Goes on the SIDE of a wall or rock. Zaps a monster in front, and the spark jumps to up to 3 more nearby.' },
   gas:    { name: 'Gas',        icon: '☁️', cost: 30, unlock: 6, tip: 'Floor trap. Puffs a poison cloud over the squares around it. Gas + Fire = BOOM!' },
-  upgrade:{ name: 'Upgrade',    icon: '⬆️', cost: 0,  unlock: 1, tip: 'Tap a trap: Mk II and III (stone) hit harder and reset faster; rarity (iron, crystals) adds +30% damage per step.' },
+  upgrade:{ name: 'Upgrade',    icon: '⬆️', cost: 0,  unlock: 1, tip: 'Tap a trap: Mk II and III (stone) hit harder and reset faster. Trap rarity is in the Workshop (Armory).' },
   sell:   { name: 'Remove',     icon: '↩️', cost: 0,  unlock: 1, tip: 'Take back a wall or trap. Full refund between waves, half during a wave.' },
 };
 const TOOL_ORDER = ['wall', 'spikes', 'tar', 'fire', 'gas', 'bounce', 'darts', 'zapper', 'upgrade', 'sell'];
@@ -74,6 +74,10 @@ const WEAPONS = {
 };
 const WEAPON_ORDER = ['club', 'sword', 'mace', 'sling', 'staff'];
 const upCost = (t, l) => TOOLS[t].cost * (l + 1);                // to go from level l to l+1
+// Rarity belongs to a trap TYPE and lasts for all future games (D, 0.9). Only traps placed after the
+// upgrade get it, and each rarity step makes that trap cost 50% more to build.
+const typeRar = t => (settings.rarity && settings.rarity[t]) || 0;
+const buildCost = (t, r = typeRar(t)) => Math.round(TOOLS[t].cost * (1 + 0.5 * r));
 const ROCK = new Uint8Array(COLS * ROWS); // unbreakable rocks: none right now (ROCKS are starting walls instead)
 const solid = i => ROCK[i] || S.wall[i] > 0;
 const DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]];  // sides of a square: right, down, left, up (face id = cell * 4 + side)
@@ -491,7 +495,7 @@ function matsTarget() { return { x: 0.3, y: -0.6 }; }
 // ---------- building ----------
 function unlocked(t) { return CFG.allTraps || S.wave + 1 >= TOOLS[t].unlock || settings.allUnlocked; }
 function enemyOn(x, y) { return S.enemies.some(e => (Math.floor(e.x) === x && Math.floor(e.y) === y) || (e.tx === x && e.ty === y)); }
-const invested = (t, l) => TOOLS[t].cost * (1 + l * (l + 1) / 2);
+const invested = (t, l, r = 0) => buildCost(t, r) + TOOLS[t].cost * (l * (l + 1) / 2);
 function clearSides(i) { for (let d = 0; d < 4; d++) { S.side[i * 4 + d] = ''; S.slvl[i * 4 + d] = 0; delete S.stats['f' + (i * 4 + d)]; } }
 function openSide(i, d) { const x = i % COLS + DIRS[d][0], y = ((i / COLS) | 0) + DIRS[d][1]; return inB(x, y) && !solid(idx(x, y)) && !isKeep(x, y); }
 // Which side of a wall square did the player mean? The open side closest to where they tapped.
@@ -516,24 +520,6 @@ function trapAt(i, u = aim[0], v = aim[1]) {
   return d < 0 ? null : { t: S.side[f], l: S.slvl[f], r: S.srar[f], free: S.sfree[f], f, i };
 }
 function rarCostText(c) { return [c.iron ? `${c.iron} 🔩` : '', c.crystal ? `${c.crystal} 💎` : ''].filter(Boolean).join(' + '); }
-function canRarity(tr) {
-  if (!tr) return 'Tap a trap first';
-  if (tr.r >= RARITY.length - 1) return 'Already Mythic (max)';
-  const c = RAR_COST[tr.r];
-  if (S.iron < (c.iron || 0) || S.crys < (c.crystal || 0)) return `Need ${rarCostText(c)}`;
-  return '';
-}
-function rarityUp(tr) {
-  const why = canRarity(tr); if (why) { toast(why, 1.6); return false; }
-  const c = RAR_COST[tr.r]; S.iron -= c.iron || 0; S.crys -= c.crystal || 0;
-  if (tr.f >= 0) { S.srar[tr.f]++; S.fanim[tr.f] = 0.4; } else { S.rar[tr.i]++; S.anim[tr.i] = 0.4; }
-  const R2 = RARITY[tr.r + 1], x = tr.i % COLS, y = (tr.i / COLS) | 0;
-  for (let k = 0; k < 10; k++) puffs.push({ x: x + 0.5, y: y + 0.5, vx: rnd(-2, 2), vy: rnd(-2.5, 1), t: 0, col: R2.col });
-  addText(x + 0.5, y + 0.1, R2.name + '!', false, R2.col);
-  settings.tips.rarity = (settings.tips.rarity || 0) + 1;
-  if (S.phase === 'build') saveGameSoon();
-  refreshUI(); return true;
-}
 function canPlace(t, x, y) {
   if (!inB(x, y)) return 'Off the map';
   const i = idx(x, y);
@@ -548,7 +534,7 @@ function canPlace(t, x, y) {
   if (isKeep(x, y)) return 'That is your Keep';
   if (gateAt(x, y) >= 0) return 'Keep the gate clear';
   if (!unlocked(t)) return `${TOOLS[t].name} unlocks at wave ${TOOLS[t].unlock}`;
-  if (!(S.store[t] > 0) && S.mats < TOOLS[t].cost) return `Need ${TOOLS[t].cost} 🪨`;
+  if (!(S.store[t] > 0) && S.mats < buildCost(t)) return `Need ${buildCost(t)} 🪨`;
   if (TOOLS[t].mount) {
     if (!solid(i)) return `${TOOLS[t].name} goes on the side of a wall or rock`;
     return pickSide(i, aim[0], aim[1], 'free') < 0 ? 'No open side left on this wall' : '';
@@ -568,14 +554,14 @@ function place(t, x, y, quiet, u, v) {
     let back = 0;
     const tr = trapAt(i);
     // free items from Keep storage go back to storage (their upgrades are refunded in stone)
-    const giveBack = (t, l, free) => { if (free) { S.store[t] = (S.store[t] || 0) + 1; return invested(t, l) - TOOLS[t].cost; } return invested(t, l); };
-    if (tr && tr.f >= 0) { back += giveBack(tr.t, tr.l, tr.free); S.side[tr.f] = ''; S.slvl[tr.f] = 0; S.srar[tr.f] = 0; S.sfree[tr.f] = 0; delete S.stats['f' + tr.f]; }
+    const giveBack = (t, l, free, r = 0) => { if (free) { S.store[t] = (S.store[t] || 0) + 1; return invested(t, l, r) - buildCost(t, r); } return invested(t, l, r); };
+    if (tr && tr.f >= 0) { back += giveBack(tr.t, tr.l, tr.free, tr.r); S.side[tr.f] = ''; S.slvl[tr.f] = 0; S.srar[tr.f] = 0; S.sfree[tr.f] = 0; delete S.stats['f' + tr.f]; }
     else if (S.wall[i] > 0) {
       back += giveBack('wall', 0, S.free[i]);
-      for (let d = 0; d < 4; d++) { const f = i * 4 + d; if (S.side[f]) back += giveBack(S.side[f], S.slvl[f], S.sfree[f]); S.srar[f] = 0; S.sfree[f] = 0; }
+      for (let d = 0; d < 4; d++) { const f = i * 4 + d; if (S.side[f]) back += giveBack(S.side[f], S.slvl[f], S.sfree[f], S.srar[f]); S.srar[f] = 0; S.sfree[f] = 0; }
       clearSides(i); S.wall[i] = 0; S.free[i] = 0; flowDirty = true;
     }
-    else if (S.floor[i]) { back += giveBack(S.floor[i], S.lvl[i], S.free[i]); S.floor[i] = ''; S.lvl[i] = 0; S.rar[i] = 0; S.free[i] = 0; delete S.stats['c' + i]; }
+    else if (S.floor[i]) { back += giveBack(S.floor[i], S.lvl[i], S.free[i], S.rar[i]); S.floor[i] = ''; S.lvl[i] = 0; S.rar[i] = 0; S.free[i] = 0; delete S.stats['c' + i]; }
     back = Math.floor(back * rate); S.mats += back;
     addText(x + 0.5, y + 0.3, `+${back} 🪨`, false, '#9dff7a', true);
   } else if (t === 'upgrade') {
@@ -587,10 +573,10 @@ function place(t, x, y, quiet, u, v) {
     settings.tips.upgraded = (settings.tips.upgraded || 0) + 1;
   } else {
     const free = S.store[t] > 0 ? 1 : 0;
-    if (free) S.store[t]--; else S.mats -= TOOLS[t].cost;
+    if (free) S.store[t]--; else S.mats -= buildCost(t);
     if (t === 'wall') { S.wall[i] = WALL_HP; S.free[i] = free; flowDirty = true; }
-    else if (TOOLS[t].mount) { const d = pickSide(i, aim[0], aim[1], 'free'), f = i * 4 + d; S.side[f] = t; S.slvl[f] = 0; S.srar[f] = 0; S.sfree[f] = free; S.fanim[f] = 0.3; }
-    else { S.floor[i] = t; S.lvl[i] = 0; S.rar[i] = 0; S.free[i] = free; }
+    else if (TOOLS[t].mount) { const d = pickSide(i, aim[0], aim[1], 'free'), f = i * 4 + d; S.side[f] = t; S.slvl[f] = 0; S.srar[f] = typeRar(t); S.sfree[f] = free; S.fanim[f] = 0.3; }
+    else { S.floor[i] = t; S.lvl[i] = 0; S.rar[i] = typeRar(t); S.free[i] = free; }
     S.anim[i] = 0.25;
     settings.tips['built_' + t] = (settings.tips['built_' + t] || 0) + 1;
   }
@@ -1096,7 +1082,6 @@ function renderUp() {
   if (!tr) return closeUp();
   const R1 = RARITY[tr.r], R2 = RARITY[tr.r + 1];
   const mkWhy = tr.l >= MAX_LVL ? 'Max level' : S.mats < upCost(tr.t, tr.l) ? `Need ${upCost(tr.t, tr.l)} 🪨` : '';
-  const rWhy = canRarity(tr);
   const pw = dmgMul(tr.l) * rarMul(tr.r);
   const base = { spikes: [SPIKE.dmg, SPIKE.cd, 15], fire: [FIRE.dmg, null, 8], gas: [GAS.dmg, GAS.cd, 6], darts: [DART.dmg, DART.cd, 15], zapper: [ZAP.dmg, ZAP.cd, 15], bounce: [BOUNCE.dmg, BOUNCE.cd, 15], tar: [0, null, 0] }[tr.t];
   const st = S.stats[tr.f >= 0 ? 'f' + tr.f : 'c' + i] || { hits: 0, dmg: 0, kills: 0, crits: 0 };
@@ -1115,7 +1100,7 @@ function renderUp() {
   p.innerHTML = `<div class="upHead"><b>${TOOLS[tr.t].icon} ${TOOLS[tr.t].name}</b> <span>Mk ${['I', 'II', 'III'][tr.l]}</span> <span class="rar" style="color:${R1.col}">${R1.name}</span><button id="upX" class="small ghost">✖</button></div>
     <table class="upTable">${lines.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>
     <button id="upMk" ${mkWhy ? 'disabled' : ''}>⬆ ${tr.l >= MAX_LVL ? 'Mk III (max)' : `Mk ${tr.l === 0 ? 'II' : 'III'}: ${upCost(tr.t, tr.l)} 🪨`}<small>${mkWhy && tr.l < MAX_LVL ? mkWhy : '+50% damage, faster reset'}</small></button>
-    <button id="upRar" ${rWhy ? 'disabled' : ''} style="${R2 ? `border-left:6px solid ${R2.col}` : ''}">★ ${R2 ? `${R2.name}: ${rarCostText(RAR_COST[tr.r])}` : 'Mythic (max)'}<small>${R2 ? (rWhy ? rWhy + ' (from tougher monsters)' : '+30% damage') : ''}</small></button>`;
+    <div class="upStat">★ Rarity is set per trap type in the 🛠️ Workshop (Armory button). ${typeRar(tr.t) > tr.r ? `New ${TOOLS[tr.t].name} traps are now <b style="color:${RARITY[typeRar(tr.t)].col}">${RARITY[typeRar(tr.t)].name}</b>; this one stays ${R1.name}.` : ''}</div>`;
   p.classList.remove('hidden');
   // place it beside the trap, inside the play area
   const cr = cv.getBoundingClientRect(), sr = $('stage').getBoundingClientRect();
@@ -1126,7 +1111,6 @@ function renderUp() {
   $('upX').onclick = closeUp;
   upAt.shownAt = S.t;
   $('upMk').onclick = () => { aim = upAt.aim; place('upgrade', upAt.x, upAt.y); renderUp(); };
-  $('upRar').onclick = () => { aim = upAt.aim; rarityUp(trapAt(idx(upAt.x, upAt.y))); renderUp(); };
 }
 function selectTool(t) {
   if (heroView) toggleHero(false); // picking a build tool goes back to sky view
@@ -1151,10 +1135,11 @@ function refreshUI() {
     const t = b.dataset.t;
     b.classList.toggle('sel', t === tool);
     b.classList.toggle('locked', !unlocked(t));
-    b.classList.toggle('poor', unlocked(t) && TOOLS[t].cost > S.mats && !(S.store[t] > 0));
+    b.classList.toggle('poor', unlocked(t) && buildCost(t) > S.mats && !(S.store[t] > 0));
+    b.style.boxShadow = typeRar(t) ? `inset 0 -4px 0 ${RARITY[typeRar(t)].col}` : '';
     b.classList.toggle('freeT', S.store[t] > 0);
     b.classList.toggle('glow', coach.glow === t && tool !== t);
-    b.querySelector('.cs').textContent = !unlocked(t) ? `🔒 wave ${TOOLS[t].unlock}` : S.store[t] > 0 ? `🏰 free x${S.store[t]}` : TOOLS[t].cost ? TOOLS[t].cost + ' 🪨' : t === 'upgrade' ? 'tap a trap' : 'refund';
+    b.querySelector('.cs').textContent = !unlocked(t) ? `🔒 wave ${TOOLS[t].unlock}` : S.store[t] > 0 ? `🏰 free x${S.store[t]}` : TOOLS[t].cost ? buildCost(t) + ' 🪨' : t === 'upgrade' ? 'tap a trap' : 'refund';
   }
   $('toolTip').textContent = `${TOOLS[tool].icon} ${TOOLS[tool].name}: ${TOOLS[tool].tip}`;
 }
@@ -1179,7 +1164,7 @@ function rulesHtml() {
     <li>🦸 <b>Hero view</b> (H): walk your Warrior, Archer or Wizard around with WASD or arrows, or tap where to go. Your hero attacks on its own; Q and E cast spells. Go back to sky view to build.</li>
     <li>👊 In sky view, tap or click a monster during a wave to hit it with your weapon. Buy and upgrade weapons in the ⚔️ <b>Armory</b>: Club, Sword, Mace, Bow, Wizard Staff.</li>
     <li><span class="crit">123!</span> Big orange numbers are <b>critical hits</b>: double damage.</li>
-    <li>🪨 Every monster drops <b>stone</b> (walls, traps, Mk upgrades). Tougher ones also drop 🔩 <b>iron</b> and 💎 <b>crystals</b> for <b>rarity</b> upgrades: Common, <span style="color:#16a34a">Uncommon</span>, <span style="color:#2563eb">Rare</span>, <span style="color:#9333ea">Epic</span>, <span style="color:#ea580c">Legendary</span>, <span style="color:#ca8a04">Mythic</span>.</li>
+    <li>🪨 Every monster drops <b>stone</b> (walls, traps, Mk upgrades). Tougher ones also drop 🔩 <b>iron</b> and 💎 <b>crystals</b> for <b>rarity</b> upgrades in the 🛠️ Workshop (inside the Armory). Rarity stays with a trap type for all future games and makes new traps stronger but pricier: Common, <span style="color:#16a34a">Uncommon</span>, <span style="color:#2563eb">Rare</span>, <span style="color:#9333ea">Epic</span>, <span style="color:#ea580c">Legendary</span>, <span style="color:#ca8a04">Mythic</span>.</li>
     <li>🏰 Your Keep's <b>storage</b> gives you some free walls and traps at the start (they say <b>free</b> on the button).</li>
     <li>⌨️ Keys: 1-9 and 0 pick a tool, Space starts the wave, F changes speed, A opens the Armory, H switches hero view, right-click removes.</li>
   </ul>`;
@@ -1212,6 +1197,7 @@ function costText(c) { return [c.stone ? `${c.stone} 🪨` : '', c.iron ? `${c.i
 function canPay(c) { return S.mats >= (c.stone || 0) && S.iron >= (c.iron || 0) && S.crys >= (c.crystal || 0); }
 function pay(c) { S.mats -= c.stone || 0; S.iron -= c.iron || 0; S.crys -= c.crystal || 0; }
 function weaponUpCost(id, l) { return { stone: 20 * (l + 1) + (WEAPONS[id].cost ? WEAPONS[id].cost.stone / 2 : 0) }; }
+let workshopArm = null;
 function openArmory() {
   if (!S || S.phase === 'title') return;
   const rows = WEAPON_ORDER.map(id => {
@@ -1228,16 +1214,32 @@ function openArmory() {
     return `<div class="wRow${eq ? ' on' : ''}"><div class="wIc">${W.icon}</div><div class="wInfo"><b>${W.name}</b>${own ? ` <span>Mk ${['I', 'II', 'III'][own.l]}</span> <span class="rar" style="color:${RARITY[own.r].col}">${RARITY[own.r].name}</span>` : ''}
       <div class="sub">${W.tip} Hit: ${pw}${id === 'sling' ? ', very fast' : ''}</div><div class="wBtns">${btns}</div></div></div>`;
   }).join('');
+  const shopTypes = TOOL_ORDER.filter(t => TOOLS[t].cost && t !== 'wall');
+  const shop = shopTypes.map(t => {
+    const r = typeRar(t), c = r < RARITY.length - 1 ? RAR_COST[r] : null, armed = workshopArm === t;
+    return `<div class="wRow"><div class="wIc">${TOOLS[t].icon}</div><div class="wInfo"><b>${TOOLS[t].name}</b> <span class="rar" style="color:${RARITY[r].col}">${RARITY[r].name}</span>
+      <div class="sub">Builds for ${buildCost(t)} 🪨, power x${rarMul(r).toFixed(1)}.${c ? ` ${RARITY[r + 1].name}: power x${rarMul(r + 1).toFixed(1)}, builds for ${buildCost(t, r + 1)} 🪨.` : ''}</div>
+      <div class="wBtns">${c ? `<button data-a="trar" data-t="${t}" ${canPay(c) ? '' : 'disabled'} class="${armed ? 'go' : ''}" style="border-left:6px solid ${RARITY[r + 1].col}">${armed ? 'Tap again to confirm (forever)' : `★ ${RARITY[r + 1].name}: ${rarCostText(c)}`}</button>` : '<span class="eq">Mythic (max)</span>'}</div></div></div>`;
+  }).join('');
   openOverlay(`<h2>⚔️ Armory</h2><p class="sub">Your weapon is what a tap or click does during a wave. You have 🪨 ${S.mats} · 🔩 ${S.iron} · 💎 ${S.crys}</p>${rows}
+    <h2>🛠️ Workshop: trap rarity</h2><p class="sub">A big decision! Rarity stays with that trap type <b>for all future games</b>. Traps already on the map don't change; new ones are stronger but cost more to build.</p>${shop}
     <div class="row"><button id="aClose" class="go">▶ Back to the game</button></div>`);
   $('panel').classList.add('wide');
   $('aClose').onclick = () => { $('panel').classList.remove('wide'); closeOverlay(); refreshUI(); };
   for (const b of document.querySelectorAll('#panel [data-a]')) b.onclick = () => {
     const id = b.dataset.w, a = b.dataset.a, own = S.weapons[id];
+    if (a !== 'trar') workshopArm = null;
     if (a === 'buy') { pay(WEAPONS[id].cost); S.weapons[id] = { l: 0, r: 0 }; S.weapon = id; }
     if (a === 'eq') S.weapon = id;
     if (a === 'mk') { pay(weaponUpCost(id, own.l)); own.l++; }
     if (a === 'rar') { pay(RAR_COST[own.r]); own.r++; }
+    if (a === 'trar') {
+      const t = b.dataset.t;
+      if (workshopArm !== t) { workshopArm = t; openArmory(); return; }
+      workshopArm = null; const r = typeRar(t); pay(RAR_COST[r]);
+      settings.rarity = settings.rarity || {}; settings.rarity[t] = r + 1; saveSettings();
+      toast(`★ New ${TOOLS[t].name} traps are now <b style="color:${RARITY[r + 1].col}">${RARITY[r + 1].name}</b>!`, 2.5);
+    }
     if (S.phase === 'build') saveGame();
     openArmory();
   };

@@ -4,7 +4,7 @@ Private. A top-down trap defense game for OmegaQuests (original game, art drawn 
 `web/` deploys to the Cloudflare Worker `omegatraps` on every push to `main` (once the repo is connected in Cloudflare).
 No sign-in and no database: progress saves only in the browser (`omegatraps-save-v1`, settings in `omegatraps-settings-v1`).
 
-## Phase 0 preview (build 0.8)
+## Phase 0 preview (build 0.9)
 - **Map**: 23 x 15 grid, the **Keep** in the middle, gates on all four sides. The next wave's gates flash red.
 - **Walls** change the path. Monsters follow the cheapest way to the Keep; a wall costs 1000 steps to go through,
   so if ANY open way exists they take it, however long. If every way is closed, they walk up to a wall and **bash** it down.
@@ -18,7 +18,7 @@ No sign-in and no database: progress saves only in the browser (`omegatraps-save
 - **Armory** (0.6): a tap/click during a wave uses your weapon. Club (start), Sword (cleave), Mace (stun, even boss), Bow (fast arrows from the Keep), Wizard Staff (fireball circle). Each has Mk levels (stone) and rarity (iron, crystals). `WEAPONS` in game.js. Rockjaw's arrival toast reminds players to tap him.
 - **Hero mode** (0.7): H or the Hero view button. Close-up camera follows your hero (2D top-down). Pick Warrior (Whirlwind, Ground Slam), Archer (Volley, Sticky Arrow) or Wizard (Fireball, Frost Nova). WASD/arrows or tap-to-walk (BFS path), auto-attack nearest monster in range, spells on Q/E. Monsters touching the hero hurt it; knocked out = back at the Keep in 5 s. Hero damage x Armory weapon power. Picking a build tool returns to sky view. `HEROES` in game.js; class saved in settings.
 - **Damage numbers** float up; **critical hits** (double damage) use the big Bangers font in yellow-orange with "CRIT".
-- **Loot** (0.5): stone from everyone (walls, traps, Mk levels); iron (Scuttlers 35%, Boulderbacks) and crystals (Boulderbacks 35%, boss) for **rarity** upgrades Common > Uncommon > Rare > Epic > Legendary > Mythic (+30% damage each; Epic+ Bounce pushes 3). Wave bonus in stone. Tables: `DROPS`, `RAR_COST`.
+- **Loot** (0.5): stone from everyone (walls, traps, Mk levels); iron (Scuttlers 35%, Boulderbacks) and crystals (Boulderbacks 35%, boss) for **rarity** upgrades Common > Uncommon > Rare > Epic > Legendary > Mythic (+30% damage each; Epic+ Bounce pushes 3). Since 0.9 rarity belongs to a trap TYPE and lasts for all future games (`settings.rarity`, Workshop section of the Armory, two-tap confirm). Only traps placed afterwards get it, and each step adds +50% build cost (`buildCost`). Later idea (D): an upgrade that lowers upgrade costs. Wave bonus in stone. Tables: `DROPS`, `RAR_COST`.
 - **Keep storage** (0.5): free starting items each new game (`STORAGE`: 12 walls, 2 spikes, 2 tar, 1 bounce). Removing a free item puts it back in storage.
 - **Trap panel** (0.8): tapping any existing trap (or using the Upgrade tool) opens a panel with its stats (damage per hit, reset, crit chance, hits, total damage, kills, crits; tar: slowed count; bounce: bounces) and the Mk and rarity buttons. Stats live in `S.stats` (saved).
 - School-version idea (D): rarity paid with class coins or food truck topic gems.
