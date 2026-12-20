@@ -155,7 +155,8 @@ function paths() {
 }
 
 // ---------- waves ----------
-function gatesFor(n) { return n <= 2 ? [0] : n <= 4 ? [0, 1] : n <= 6 ? [0, 1, 2] : [0, 1, 2, 3]; }
+// D (0.4): one direction for longer, so there is time and materials to build a real trap tunnel first.
+function gatesFor(n) { return n <= 5 ? [0] : n <= 8 ? [0, 1] : n <= 9 ? [0, 1, 2] : [0, 1, 2, 3]; }
 function makeWave(n) {
   const gates = gatesFor(n), hpMul = 1 + 0.15 * (n - 1);
   const kinds = [];
@@ -434,7 +435,7 @@ function reachKeep(e) {
 function matsTarget() { return { x: 0.3, y: -0.6 }; }
 
 // ---------- building ----------
-function unlocked(t) { return S.wave + 1 >= TOOLS[t].unlock || settings.allUnlocked; }
+function unlocked(t) { return CFG.allTraps || S.wave + 1 >= TOOLS[t].unlock || settings.allUnlocked; }
 function enemyOn(x, y) { return S.enemies.some(e => (Math.floor(e.x) === x && Math.floor(e.y) === y) || (e.tx === x && e.ty === y)); }
 const invested = (t, l) => TOOLS[t].cost * (1 + l * (l + 1) / 2);
 function clearSides(i) { for (let d = 0; d < 4; d++) { S.side[i * 4 + d] = ''; S.slvl[i * 4 + d] = 0; } }
@@ -1029,7 +1030,7 @@ const STEPS = {
   tar: { text: () => `<b>⚫ Tar</b> slows monsters down, so they stand on your traps longer. Put tar on the path <b>right before</b> your spikes.`, hl: () => pathHl(), glow: 'tar', want: 'tar' },
   go: { text: () => `Looking good! Press <b>▶ Start Wave</b> (or Space) when you are ready.`, want: 'go' },
   bonk: { text: () => `Here they come! <b>Tap or click a monster to bonk it</b> 👊. Watch for the big orange <b>CRIT!</b> numbers: that is double damage.`, top: true, want: 'bonk' },
-  drops: { text: () => `Wave cleared! 🎉 Defeated monsters dropped <b>🪨 materials</b>, plus you got a bonus. Spend them on more walls and traps. Make the path even longer!`, next: null },
+  drops: { text: () => `Wave cleared! 🎉 Defeated monsters dropped <b>🪨 materials</b>, plus you got a bonus. Spend them on more walls and traps. Make the path even longer!${CFG.allTraps ? '<br>🧪 Preview: <b>every trap is open</b>. Try a break room: 🌀 Bounce on a wall side pointing into a pocket full of ⚡ Zappers, ☁️ Gas and 🔥 Fire!' : ''}`, next: null },
 };
 function pathHl() {
   const p = paths()[0];
@@ -1083,6 +1084,7 @@ function coachEvent(ev, d = {}) {
   if (ev === 'waveDone') {
     if (!settings.tips.guideDone && S.wave === 1 && settings.guide) { show('drops'); return; }
     const tips = [];
+    if (CFG.allTraps) d.unlocked = [];
     if (d.unlocked.includes('fire')) tips.push(`🔥 <b>New trap: Fire!</b> It sets monsters on fire for a few seconds. Put it <b>right after tar</b> on the path: tar-soaked monsters burn <b>double</b>!`);
     if (d.unlocked.includes('bounce')) tips.push(`🌀 <b>New trap: Bounce!</b> Tap the <b>side of a wall or rock</b> that faces the path. It knocks a monster <b>2 squares straight out</b> from the wall. Try aiming it into a side pocket full of traps, a <b>break room</b>, then they have to walk back out! The blue ring shows when it is ready.`);
     if (d.unlocked.includes('zapper')) tips.push(`⚡ <b>New trap: Zapper!</b> Put it on the <b>side of a wall</b>. It zaps a monster in front and the spark <b>jumps to 3 more</b> nearby. Great in a break room!`);

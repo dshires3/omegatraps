@@ -2,5 +2,7 @@
 // "name" is the working name (D picks the final one).
 window.TD_CONFIG = {
   name: 'OmegaTraps',
-  build: '0.3'
+  build: '0.4',
+  // Preview: every trap open from wave 1 while traps are being worked out (D, 2026-12-19). Set false to unlock by wave.
+  allTraps: true
 };
